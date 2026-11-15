@@ -22,6 +22,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScrollArea>
 #include <QScrollBar>
 #include <QSlider>
 #include <QSpinBox>
@@ -643,7 +644,16 @@ QString ProblemsPanel::summary() const
 InspectorPanel::InspectorPanel(Session *session, QWidget *parent)
     : QWidget(parent), m_session(session)
 {
-    auto *layout = new QVBoxLayout(this);
+    auto *outer = new QVBoxLayout(this);
+    outer->setContentsMargins(0, 0, 0, 0);
+    auto *scroll = new QScrollArea(this);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto *body = new QWidget(scroll);
+    auto *layout = new QVBoxLayout(body);
+    layout->setSizeConstraint(QLayout::SetMinimumSize);
+    scroll->setWidget(body);
+    outer->addWidget(scroll);
 
     m_partSelector = new QComboBox(this);
     m_partSelector->setObjectName(QStringLiteral("inspectorPart"));
@@ -663,10 +673,50 @@ InspectorPanel::InspectorPanel(Session *session, QWidget *parent)
     m_noteInfo->setWordWrap(true);
     // A changed notation token can be wider than a narrow Details dock.  Let
     // QLabel wrap it instead of feeding its content width back into QDockWidget.
-    m_noteInfo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_noteInfo->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Minimum);
     m_noteInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
     m_noteInfo->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     noteLayout->addWidget(m_noteInfo);
+    auto *rhythmLayout = new QFormLayout;
+    rhythmLayout->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    m_noteDuration = new QComboBox(noteBox);
+    m_noteDuration->setObjectName(QStringLiteral("noteDuration"));
+    for (const int base : {0, 1, 2, 4, 8, 16, 32, 64})
+        m_noteDuration->addItem(Duration::typeName(base), base);
+    m_noteDots = new QSpinBox(noteBox);
+    m_noteDots->setObjectName(QStringLiteral("noteDots"));
+    m_noteDots->setRange(0, 35);
+    m_scaleNumerator = new QSpinBox(noteBox);
+    m_scaleNumerator->setObjectName(QStringLiteral("noteScaleNumerator"));
+    m_scaleDenominator = new QSpinBox(noteBox);
+    m_scaleDenominator->setObjectName(QStringLiteral("noteScaleDenominator"));
+    m_syllableCount = new QSpinBox(noteBox);
+    m_syllableCount->setObjectName(QStringLiteral("noteSyllableCount"));
+    for (QSpinBox *spin : {m_scaleNumerator, m_scaleDenominator, m_syllableCount}) {
+        spin->setRange(1, std::numeric_limits<int>::max());
+        // The format permits ten-digit operands; that range must not force
+        // every Details tab to reserve two ten-digit editors side by side.
+        spin->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        spin->setMinimumWidth(48);
+    }
+    for (QSpinBox *spin : {m_noteDots, m_scaleNumerator, m_scaleDenominator, m_syllableCount}) {
+        spin->setKeyboardTracking(false);
+        connect(spin, &QSpinBox::valueChanged, this, [this, spin] { commitRhythm(spin); });
+    }
+    m_scaleNumerator->setToolTip(tr("Breve multiplier numerator (*N/D). Dots apply before scaling; the result must be a whole number of sixteenth notes."));
+    m_scaleDenominator->setToolTip(m_scaleNumerator->toolTip());
+    m_syllableCount->setToolTip(tr("Source syllables sung on this breve (@count). A recitation is one onset and cannot carry ties, slurs, beams, or internal phrase breaks."));
+    auto *scaleRow = new QHBoxLayout;
+    scaleRow->addWidget(m_scaleNumerator);
+    scaleRow->addWidget(new QLabel(QStringLiteral("/"), noteBox));
+    scaleRow->addWidget(m_scaleDenominator);
+    rhythmLayout->addRow(tr("Duration"), m_noteDuration);
+    rhythmLayout->addRow(tr("Dots"), m_noteDots);
+    rhythmLayout->addRow(tr("Breve scale"), scaleRow);
+    rhythmLayout->addRow(tr("Syllables"), m_syllableCount);
+    noteLayout->addLayout(rhythmLayout);
+    connect(m_noteDuration, &QComboBox::currentIndexChanged, this,
+        [this] { commitRhythm(m_noteDuration); });
     auto *tempoLayout = new QFormLayout;
     tempoLayout->setRowWrapPolicy(QFormLayout::WrapLongRows);
     m_tempoMark = new QComboBox(noteBox);
@@ -733,6 +783,13 @@ InspectorPanel::InspectorPanel(Session *session, QWidget *parent)
     layout->addWidget(partBox);
     layout->addStretch();
 
+    // Nested forms otherwise squeeze these rows below the text height while
+    // the selected-note summary grows. Let the Inspector scroll instead.
+    for (QWidget *control : QList<QWidget *> {m_partSelector, m_noteDuration, m_noteDots,
+             m_scaleNumerator, m_scaleDenominator, m_syllableCount, m_tempoMark, m_tempoEnd,
+             m_choralType, m_clef, m_staffNumber, m_splice, m_suppressVerses, m_suppressWhen})
+        control->setMinimumHeight(control->sizeHint().height());
+
     connect(m_choralType, &QComboBox::activated, this, [this] { commitPart(m_choralType); });
     connect(m_choralType->lineEdit(), &QLineEdit::editingFinished, this,
         [this] { commitPart(m_choralType); });
@@ -758,6 +815,17 @@ void InspectorPanel::refresh()
     m_partSelector->setCurrentIndex(m_partSelector->findData(selection.partIndex));
     const bool hasPart = selection.isValid() && selection.partIndex < doc.parts.size();
     const Event *selectedEvent = m_session->selectedEvent();
+    const bool breve = selectedEvent && selectedEvent->duration.base == 0;
+    m_noteDuration->setEnabled(selectedEvent != nullptr);
+    m_noteDots->setEnabled(selectedEvent != nullptr);
+    m_noteDuration->setCurrentIndex(selectedEvent ? m_noteDuration->findData(selectedEvent->duration.base) : -1);
+    m_noteDots->setValue(selectedEvent ? selectedEvent->duration.dots : 0);
+    m_scaleNumerator->setEnabled(breve);
+    m_scaleDenominator->setEnabled(breve);
+    m_syllableCount->setEnabled(breve && selectedEvent->isSounding());
+    m_scaleNumerator->setValue(selectedEvent ? selectedEvent->duration.scaleNumerator : 1);
+    m_scaleDenominator->setValue(selectedEvent ? selectedEvent->duration.scaleDenominator : 1);
+    m_syllableCount->setValue(selectedEvent ? selectedEvent->lyricSyllableCount : 1);
     m_tempoMark->setEnabled(selectedEvent != nullptr);
     m_tempoEnd->setEnabled(selectedEvent != nullptr);
     m_tempoMark->setCurrentIndex(selectedEvent
@@ -796,6 +864,10 @@ void InspectorPanel::refresh()
                          .arg(Duration::typeName(event->duration.base))
                          .arg(QString(event->duration.dots, u'.'))
                          .arg(event->playedTicks()));
+        if (event->duration.base == 0)
+            lines.append(tr("breve      ×%1/%2, %3 syllable(s)")
+                .arg(event->duration.scaleNumerator).arg(event->duration.scaleDenominator)
+                .arg(event->lyricSyllableCount));
         lines.append(tr("measure    %1, tick %2")
                          .arg(selection.measureIndex + 1)
                          .arg(ticks::toPhraseTicks(event->tickInMeasure)));
@@ -850,6 +922,44 @@ void InspectorPanel::refresh()
         m_spliceReport->setText(lines.join(u'\n'));
     }
     m_loading = false;
+}
+
+void InspectorPanel::commitRhythm(QObject *control)
+{
+    if (m_loading || !m_session->selectedEvent())
+        return;
+    const Selection selection = m_session->selection();
+    const SongDocument &effective = m_session->effectiveDocument();
+    const QString name = effective.parts.at(selection.partIndex).name;
+    const int value = control == m_noteDuration ? m_noteDuration->currentData().toInt()
+        : qobject_cast<QSpinBox *>(control)->value();
+    m_session->mutate(tr("Edit note duration or recitation"), [&](SongDocument &doc) {
+        materialiseOverlayNotes(doc, effective, name);
+        Part *part = doc.part(name);
+        if (!part || selection.measureIndex >= part->stream.measureCount())
+            return;
+        auto &events = part->stream.measures()[selection.measureIndex].events;
+        if (selection.eventIndex >= events.size())
+            return;
+        Event &event = events[selection.eventIndex];
+        if (control == m_noteDuration) {
+            event.duration.base = value;
+            if (value != 0) {
+                event.duration.scaleNumerator = 1;
+                event.duration.scaleDenominator = 1;
+                event.lyricSyllableCount = 1;
+            }
+        } else if (control == m_noteDots) {
+            event.duration.dots = value;
+        } else if (control == m_scaleNumerator) {
+            event.duration.scaleNumerator = value;
+        } else if (control == m_scaleDenominator) {
+            event.duration.scaleDenominator = value;
+        } else if (control == m_syllableCount) {
+            event.lyricSyllableCount = value;
+        }
+        event.dirty = true;
+    });
 }
 
 void InspectorPanel::commitTempo()

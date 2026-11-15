@@ -25,6 +25,7 @@ struct Slot {
     int tick = 0;            ///< cumulative internal ticks from the song start
     int tickInMeasure = 0;
     bool dashedContinuation = false;  ///< inside a dashed slur: keeps its own slot
+    int capacity = 1;        ///< source syllables sung at this onset
 };
 
 /// A lyric key resolved for one part: its syllables and where they attach.
@@ -33,9 +34,14 @@ struct AttachedSection {
     bool isChorus = false;
     bool isCoda = false;
     int verseNumber = 1;
-    QStringList syllables;   ///< after @sN expansion
+    QStringList syllables;   ///< after @sN expansion, grouped at recitation onsets
     int slotOffset = 0;      ///< index of the first slot this section attaches to
     bool textInherited = false;  ///< came from the global map, not the part's own
+    int sourceSyllableCount = 0;
+    qint64 requiredSyllables = -1; ///< exact section capacity for parts with breves
+    QList<int> sourceOffsets;     ///< first expanded source syllable per onset
+    QList<int> sourceCounts;
+    QStringList sourceTexts;      ///< groups retaining internal ` -- ` for editing
 };
 
 /// Everything the UI and the validator need about one part's lyrics.
@@ -50,6 +56,8 @@ struct PartAlignment {
     std::optional<int> chorusStartSlot;
     std::optional<int> codaStartSlot;
     QStringList errors;  ///< shared-section failures, reported as E-SHARED-*
+    bool strictCapacity = false; ///< a breve enables exact section capacity checks
+    QStringList capacityErrors;
 
     /// Syllable for a slot in a section, or an empty string when out of range.
     [[nodiscard]] QString syllableAt(const AttachedSection &section, int slot) const;

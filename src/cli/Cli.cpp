@@ -77,7 +77,7 @@ bool checkReemitPart(const Part &part, QStringList &problems)
                     return false;
                 }
             }
-            if (!(a.duration == b.duration)) {
+            if (!(a.duration == b.duration) || a.lyricSyllableCount != b.lyricSyllableCount) {
                 mismatch(QStringLiteral("duration"));
                 return false;
             }

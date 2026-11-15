@@ -184,6 +184,10 @@ PlaybackPlan buildPlan(const SongDocument &doc, const PlaybackOptions &options)
             if (m < part.stream.measureCount())
                 measureTicks = std::max(measureTicks, part.stream.measures().at(m).playedTicks());
         }
+        // Breve ratios can express very large (but individually valid) notes.
+        // Refuse an unplayable timeline before constructing the MIDI tempo map.
+        if (measureTicks > ticks::MaxTimeline - tick)
+            return {};
         tick += measureTicks;
     }
     const int totalTicks = tick;

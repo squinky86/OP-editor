@@ -570,7 +570,7 @@ void MainWindow::buildMenus()
                "↑ ↓  pitch up / down one step<br>"
                "Shift+↑↓  by a semitone &nbsp; Ctrl+↑↓  by an octave<br>"
                "Alt+↑↓  move to the part above / below<br>"
-               "1 2 4 8 6 3  whole, half, quarter, eighth, 16th, 32nd<br>"
+               "0 1 2 4 8 6 3  breve, whole, half, quarter, eighth, 16th, 32nd<br>"
                ".  add a dot &nbsp; R  rest &nbsp; P  spacer &nbsp; N  note<br>"
                "T  tie &nbsp; S / Shift+S  slur start / end<br>"
                "B / Shift+B  beam start / end &nbsp; D / Shift+D  dashed slur<br>"

@@ -129,13 +129,18 @@ MeasureGrid ScoreView::buildGrid(int measureIndex) const
     // 1. Every tick at which any voice starts a note, plus the barline.
     QSet<int> tickSet { 0 };
     QHash<int, qreal> tempoWidth;
+    QSet<int> recitationTicks;
     int measureTicks = 0;
+    bool hasBreve = false;
     for (const Part &part : doc.parts) {
         if (measureIndex >= part.stream.measureCount())
             continue;
         const Measure &measure = part.stream.measures().at(measureIndex);
         int tick = 0;
         for (const Event &event : measure.events) {
+            hasBreve |= event.duration.base == 0;
+            if (event.lyricSyllableCount > 1)
+                recitationTicks.insert(tick);
             tickSet.insert(tick);
             if (!event.tempoSpanner.isEmpty()) {
                 const TempoMark *mark = tempoMark(event.tempoSpanner);
@@ -143,7 +148,7 @@ MeasureGrid ScoreView::buildGrid(int measureIndex) const
                 const qreal width = tempoMetrics.horizontalAdvance(mark ? mark->label : event.tempoSpanner);
                 tempoWidth[tick] = std::max(tempoWidth.value(tick), width);
             }
-            tick += event.playedTicks();
+            tick = ticks::addClamped(tick, event.playedTicks());
         }
         measureTicks = std::max(measureTicks, tick);
     }
@@ -174,6 +179,9 @@ MeasureGrid ScoreView::buildGrid(int measureIndex) const
     }
 
     MeasureGrid grid;
+    grid.hasRecitation = !recitationTicks.isEmpty();
+    if (hasBreve)
+        grid.leftPadding = 1.5;
     grid.ticks = QList<int>(tickSet.constBegin(), tickSet.constEnd());
     std::sort(grid.ticks.begin(), grid.ticks.end());
     while (!grid.ticks.isEmpty() && grid.ticks.last() >= measureTicks)
@@ -190,7 +198,8 @@ MeasureGrid ScoreView::buildGrid(int measureIndex) const
         // the reason a whole note is not sixteen times the width of a sixteenth.
         const qreal quarters = duration / static_cast<qreal>(ticks::Quarter);
         const qreal natural = space * (2.0 + 2.6 * std::pow(quarters, 0.55));
-        const qreal words = syllableWidth.value(grid.ticks.at(i), 0.0) + syllableGap;
+        const qreal words = syllableWidth.value(grid.ticks.at(i), 0.0) + syllableGap
+            + (recitationTicks.contains(grid.ticks.at(i)) ? syllableWidth.value(next, 0.0) / 2 : 0);
         const qreal tempo = tempoWidth.value(grid.ticks.at(i), 0.0) + syllableGap;
         offset += std::max({natural, words, tempo});
     }
@@ -211,8 +220,8 @@ qreal MeasureGrid::offsetAt(int tick) const
 
 qreal ScoreView::xForTick(const MeasureBox &box, int tick) const
 {
-    const qreal usable = std::max<qreal>(1.0, box.width - 1.6 * m_staffSpace);
-    return box.x + 1.1 * m_staffSpace + box.grid.offsetAt(tick) * usable / box.grid.total;
+    const qreal usable = std::max<qreal>(1.0, box.width - (box.grid.leftPadding + 0.5) * m_staffSpace);
+    return box.x + box.grid.leftPadding * m_staffSpace + box.grid.offsetAt(tick) * usable / box.grid.total;
 }
 
 void ScoreView::setPlaybackTick(int tick)
@@ -277,7 +286,8 @@ void ScoreView::relayout()
     QList<qreal> measureWidths;
     for (int m = 0; m < measureCount; ++m) {
         grids.append(buildGrid(m));
-        measureWidths.append(std::min(available, grids.last().total + 1.6 * space));
+        const qreal natural = grids.last().total + (grids.last().leftPadding + 0.5) * space;
+        measureWidths.append(grids.last().hasRecitation ? natural : std::min(available, natural));
     }
 
     // Break systems at phrase breaks when asked, otherwise fill the width.
@@ -313,7 +323,7 @@ void ScoreView::relayout()
 
         // Stretch the system to the full width unless it is the last one.
         const bool stretch = last + 1 < measureCount;
-        const qreal scale = (stretch && used > 0) ? available / used : 1.0;
+        const qreal scale = (stretch && used > 0) ? std::max<qreal>(1.0, available / used) : 1.0;
         qreal x = m_leftMargin;
         for (int m = first; m <= last; ++m) {
             MeasureBox box;
@@ -363,7 +373,7 @@ void ScoreView::relayout()
                                 const bool up = directions.at(voice) == voicing::Stem::Up
                                     || (directions.at(voice) == voicing::Stem::Free && position < 2);
                                 above = std::max(above,
-                                    (position - 4 + (up && event.duration.base != 1 ? 3.8 : 0.7)) * space);
+                                    (position - 4 + (up && event.duration.base >= 2 ? 3.8 : 0.8)) * space);
                                 bottom = std::max(bottom,
                                     (4 - position + 3.5) * space);
                             }
@@ -441,6 +451,15 @@ void ScoreView::relayout()
 
     m_contentHeight = y;
     m_contentWidth = viewport()->width();
+    for (const SystemBox &system : m_systems) {
+        if (!system.measures.isEmpty()) {
+            const auto &last = system.measures.last();
+            m_contentWidth = std::max(m_contentWidth, last.x + last.width + RightMarginSpaces * space);
+        }
+    }
+    horizontalScrollBar()->setRange(0, std::max(0, qCeil(m_contentWidth) - viewport()->width()));
+    horizontalScrollBar()->setPageStep(viewport()->width());
+    horizontalScrollBar()->setSingleStep(static_cast<int>(space * 4));
     verticalScrollBar()->setRange(0, std::max<int>(0,
         static_cast<int>(m_contentHeight) - viewport()->height()));
     verticalScrollBar()->setPageStep(viewport()->height());
@@ -467,7 +486,7 @@ void ScoreView::paintEvent(QPaintEvent *)
         return;
     }
 
-    painter.translate(0, -verticalScrollBar()->value());
+    painter.translate(-horizontalScrollBar()->value(), -verticalScrollBar()->value());
     m_boxes.clear();
 
     for (const SystemBox &system : m_systems) {
@@ -593,7 +612,7 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
         for (int e = 0; e < measure.events.size(); ++e) {
             const Event &event = measure.events.at(e);
             const qreal x = xForTick(measureBox, tick);
-            tick += event.playedTicks();
+            tick = ticks::addClamped(tick, event.playedTicks());
 
             const bool selected = selection.partIndex == partIndex
                 && selection.measureIndex == measureBox.index && selection.eventIndex == e;
@@ -696,7 +715,7 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
                     painter.save();
                     painter.setPen(Qt::NoPen);
                     painter.setBrush(ink);
-                    painter.translate(x - 1.5 * space, y);
+                    painter.translate(x - (event.duration.base == 0 ? 2.0 : 1.5) * space, y);
                     painter.scale(space, space);
                     painter.drawPath(pitch.alter == 1 ? glyphs::sharp()
                             : pitch.alter == -1      ? glyphs::flat()
@@ -712,14 +731,15 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
                 painter.scale(space, space);
                 const glyphs::AikenShape shape
                     = glyphs::aikenShapeForPitch(pitch.step, keySignature);
-                painter.drawPath(
-                    glyphs::aikenNotehead(shape, event.duration.base >= 4, stemUp));
+                painter.drawPath(event.duration.base == 0
+                    ? glyphs::aikenBreveNotehead(shape, stemUp)
+                    : glyphs::aikenNotehead(shape, event.duration.base >= 4, stemUp));
                 painter.restore();
 
                 for (int d = 0; d < event.duration.dots; ++d) {
                     painter.setBrush(ink);
                     painter.setPen(Qt::NoPen);
-                    painter.drawEllipse(QPointF(x + (0.95 + d * 0.4) * space, y - 0.1 * space),
+                    painter.drawEllipse(QPointF(x + ((event.duration.base == 0 ? 1.5 : 0.95) + d * 0.4) * space, y - 0.1 * space),
                         0.13 * space, 0.13 * space);
                 }
             }
@@ -810,10 +830,11 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
             box.partIndex = partIndex;
             box.measureIndex = measureBox.index;
             box.eventIndex = e;
-            box.rect = QRectF(x - space, headY - space, 2 * space, 2 * space);
+            const qreal headWidth = event.duration.base == 0 ? 1.3 * space : space;
+            box.rect = QRectF(x - headWidth, headY - space, 2 * headWidth, 2 * space);
             box.head = QPointF(x, headY);
             box.stemUp = stemUp;
-            if (event.duration.base != 1) {
+            if (event.duration.base >= 2) {
                 box.stem = QLineF(QPointF(x + (stemUp ? 0.62 : -0.62) * space, headY),
                     QPointF(x + (stemUp ? 0.62 : -0.62) * space,
                         headY + (stemUp ? -3.3 : 3.3) * space));
@@ -926,8 +947,9 @@ void ScoreView::paintLyrics(
             const QString syllable = alignment.syllableAt(section, slot);
             if (syllable.isEmpty())
                 continue;
-            painter.drawText(
-                QPointF(box->head.x() - metrics.horizontalAdvance(syllable) / 2, y), syllable);
+            const qreal left = position.capacity > 1 ? box->head.x() - 0.7 * space
+                : box->head.x() - metrics.horizontalAdvance(syllable) / 2;
+            painter.drawText(QPointF(left, y), syllable);
         }
 
         // Row label at the left margin.
@@ -1078,7 +1100,7 @@ int ScoreView::measureAtX(const SystemBox &system, qreal x) const
 void ScoreView::mousePressEvent(QMouseEvent *event)
 {
     setFocus();
-    const QPointF point = event->position() + QPointF(0, verticalScrollBar()->value());
+    const QPointF point = event->position() + QPointF(horizontalScrollBar()->value(), verticalScrollBar()->value());
     if (clickRuler(point))
         return;
     if (const EventBox *box = hitTest(point, true)) {
@@ -1089,7 +1111,7 @@ void ScoreView::mousePressEvent(QMouseEvent *event)
 
 void ScoreView::mouseDoubleClickEvent(QMouseEvent *event)
 {
-    const QPointF point = event->position() + QPointF(0, verticalScrollBar()->value());
+    const QPointF point = event->position() + QPointF(horizontalScrollBar()->value(), verticalScrollBar()->value());
     if (const EventBox *box = hitTest(point)) {
         const SongDocument &doc = m_session->effectiveDocument();
         if (box->partIndex < doc.parts.size()) {
@@ -1214,9 +1236,16 @@ void ScoreView::transposeSelection(int diatonicSteps, int alterDelta, int octave
 
 void ScoreView::setSelectionDuration(int base)
 {
+    if (const Event *selected = m_session->selectedEvent(); !selected || selected->duration.base == base)
+        return;
     m_session->mutate(tr("Change duration"), [&](SongDocument &doc) {
         if (Event *event = mutableSelectedEvent(doc)) {
             event->duration.base = base;
+            if (base != 0) {
+                event->duration.scaleNumerator = 1;
+                event->duration.scaleDenominator = 1;
+                event->lyricSyllableCount = 1;
+            }
             event->dirty = true;
         }
     });
@@ -1264,6 +1293,7 @@ void ScoreView::convertSelection(EventKind kind)
             return;
         if (kind == EventKind::Rest || kind == EventKind::Spacer) {
             event->pitches.clear();
+            event->lyricSyllableCount = 1;
         } else if (event->pitches.isEmpty()) {
             Pitch pitch;
             pitch.step = u'C';
@@ -1336,7 +1366,7 @@ void ScoreView::togglePhraseBreakAtCursor(BreakKind kind)
     // total through that note — computed here rather than left to the author.
     int tick = 0;
     for (int e = 0; e <= selection.eventIndex && e < measure.events.size(); ++e)
-        tick += measure.events.at(e).playedTicks();
+        tick = ticks::addClamped(tick, measure.events.at(e).playedTicks());
 
     const PhraseBreak brk { selection.measureIndex + 1, ticks::toPhraseTicks(tick) };
     // Toggling rebuilds the effective document and invalidates part references.
@@ -1431,7 +1461,7 @@ bool ScoreView::clickRuler(QPointF point)
 
 void ScoreView::mouseMoveEvent(QMouseEvent *event)
 {
-    const QPointF point = event->position() + QPointF(0, verticalScrollBar()->value());
+    const QPointF point = event->position() + QPointF(horizontalScrollBar()->value(), verticalScrollBar()->value());
     QString tooltip;
     if (point.x() < m_leftMargin) {
         for (const SystemBox &system : m_systems) {
@@ -1476,7 +1506,7 @@ void ScoreView::applyMarkingToAllVoices()
 
     int targetTick = 0;
     for (int e = 0; e < selection.eventIndex; ++e)
-        targetTick += measure.events.at(e).playedTicks();
+        targetTick = ticks::addClamped(targetTick, measure.events.at(e).playedTicks());
 
     // Dynamics and articulation markings are required on every sounding voice;
     // this is that rule as a single command.
@@ -1496,7 +1526,7 @@ void ScoreView::applyMarkingToAllVoices()
                     event.marcato = source.marcato;
                     event.dirty = true;
                 }
-                tick += event.playedTicks();
+                tick = ticks::addClamped(tick, event.playedTicks());
             }
         }
     });
@@ -1530,6 +1560,7 @@ void ScoreView::keyPressEvent(QKeyEvent *event)
         else
             transposeSelection(-1, 0, 0);
         return;
+    case Qt::Key_0: setSelectionDuration(0); return;
     case Qt::Key_1: setSelectionDuration(1); return;
     case Qt::Key_2: setSelectionDuration(2); return;
     case Qt::Key_4: setSelectionDuration(4); return;

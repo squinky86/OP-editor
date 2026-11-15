@@ -43,6 +43,8 @@ struct MeasureGrid {
     QList<int> ticks;      ///< ascending note-start ticks, always starting at 0
     QList<qreal> offsets;  ///< natural x of each tick, from the measure's content start
     qreal total = 1.0;     ///< natural width of the whole measure
+    qreal leftPadding = 1.1; ///< staff spaces, allowing for wide breve heads
+    bool hasRecitation = false; ///< retain readable phrase widths in narrow panes
 
     [[nodiscard]] qreal offsetAt(int tick) const;
 };

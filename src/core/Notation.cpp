@@ -6,6 +6,8 @@
 #include <QHash>
 
 #include <algorithm>
+#include <limits>
+#include <numeric>
 
 namespace ope {
 namespace {
@@ -68,6 +70,11 @@ struct FlagSet {
     bool spannerEnd = false;
     int dedupOffset = 0;
     bool hasDynamicMarker = false;
+    int scaleNumerator = 1;
+    int scaleDenominator = 1;
+    int lyricSyllableCount = 1;
+    bool explicitLyricCount = false;
+    QString breveError;
 };
 
 void extractHairpin(QString &clean, FlagSet &flags)
@@ -210,8 +217,78 @@ QString stripFlags(const QString &durationToken, FlagSet &flags)
     return clean;
 }
 
+// Read the breve prefix before legacy flags: its ratio slash must never be
+// mistaken for a phrase-deduplication offset.
+QString durationAndFlags(const QString &raw, FlagSet &flags)
+{
+    qsizetype end = 0;
+    while (end < raw.size() && ((raw.at(end) >= u'0' && raw.at(end) <= u'9')
+                                  || raw.at(end) == u'.'))
+        ++end;
+    const QString core = raw.first(end);
+    QString tail = raw.sliced(end);
+    const auto positive = [&]() {
+        qsizetype digits = 0;
+        while (digits < tail.size() && tail.at(digits) >= u'0' && tail.at(digits) <= u'9')
+            ++digits;
+        bool ok = false;
+        const int value = tail.first(digits).toInt(&ok);
+        tail.remove(0, digits);
+        if (!ok || value <= 0) {
+            flags.breveError = QStringLiteral("expected a positive integer in 1..2147483647");
+            return 0;
+        }
+        return value;
+    };
+    if (tail.startsWith(u'*')) {
+        tail.remove(0, 1);
+        flags.scaleNumerator = positive();
+        if (tail.startsWith(u'/')) {
+            tail.remove(0, 1);
+            flags.scaleDenominator = positive();
+        }
+        if (flags.scaleNumerator > 0 && flags.scaleDenominator > 0) {
+            const int divisor = std::gcd(flags.scaleNumerator, flags.scaleDenominator);
+            flags.scaleNumerator /= divisor;
+            flags.scaleDenominator /= divisor;
+        }
+    }
+    if (tail.startsWith(u'@') && !tail.startsWith(QLatin1String("@c"))
+        && !tail.startsWith(QLatin1String("@e"))) {
+        tail.remove(0, 1);
+        flags.explicitLyricCount = true;
+        flags.lyricSyllableCount = positive();
+    }
+    bool misplaced = tail.contains(u'*');
+    for (qsizetype i = 0; i < tail.size(); ++i) {
+        if (tail.at(i) == u'@' && (i + 1 == tail.size()
+                || (tail.at(i + 1) != u'c' && tail.at(i + 1) != u'e')))
+            misplaced = true;
+    }
+    const QString leftover = stripFlags(tail, flags);
+    QString digits = core;
+    while (digits.endsWith(u'.'))
+        digits.chop(1);
+    const bool breve = digits == QLatin1String("0");
+    const bool extension = raw.contains(u'*') || flags.explicitLyricCount
+        || (raw.contains(u'@') && !leftover.isEmpty()) || raw.startsWith(u'0');
+    if (flags.breveError.isEmpty()) {
+        if (extension && !breve)
+            flags.breveError = QStringLiteral("duration scaling and numeric syllable counts require a breve (0)");
+        else if (breve && (!leftover.isEmpty() || misplaced))
+            flags.breveError = QStringLiteral("invalid breve suffix: use dots, *N/D, @count, then existing flags");
+        else if (breve && !Duration { 0, static_cast<int>(core.size() - 1),
+                     flags.scaleNumerator, flags.scaleDenominator }.breveSixteenths())
+            flags.breveError = QStringLiteral("breve duration must be a positive whole number of sixteenth notes within the supported timing range");
+    }
+    return core + leftover;
+}
+
 void applyFlags(Event &event, const FlagSet &flags)
 {
+    event.duration.scaleNumerator = flags.scaleNumerator;
+    event.duration.scaleDenominator = flags.scaleDenominator;
+    event.lyricSyllableCount = flags.lyricSyllableCount;
     event.tie = flags.tie;
     event.slurStart = flags.slurStart;
     event.slurEnd = flags.slurEnd;
@@ -248,7 +325,7 @@ Duration parseDurationText(const QString &text, bool &missing, bool &unknown)
     duration.dots = dots;
     missing = digits.isEmpty();
     unknown = false;
-    static const QList<int> valid { 1, 2, 4, 8, 16, 32, 64 };
+    static const QList<int> valid { 0, 1, 2, 4, 8, 16, 32, 64 };
     bool ok = false;
     const int base = digits.toInt(&ok);
     if (!ok || !valid.contains(base)) {
@@ -371,6 +448,7 @@ QString Pitch::toToken() const
 int Duration::baseTicks() const noexcept
 {
     switch (base) {
+    case 0: return ticks::Breve;
     case 1: return ticks::Whole;
     case 2: return ticks::Half;
     case 4: return ticks::Quarter;
@@ -382,8 +460,36 @@ int Duration::baseTicks() const noexcept
     }
 }
 
+std::optional<int> Duration::breveSixteenths() const noexcept
+{
+    // Cancel factors before multiplying, using portable 64-bit arithmetic.
+    // After the factor 32 is cancelled, >35 dots would require a numerator
+    // divisible by 2^31, outside the format's positive signed-int range.
+    if (dots < 0 || dots > 35 || scaleNumerator <= 0 || scaleDenominator <= 0)
+        return std::nullopt;
+    qint64 numerator = (qint64(1) << (dots + 1)) - 1;
+    qint64 denominator = scaleDenominator;
+    qint64 scale = scaleNumerator;
+    if (dots <= 5)
+        numerator *= qint64(1) << (5 - dots);
+    else
+        denominator *= qint64(1) << (dots - 5);
+    const qint64 first = std::gcd(numerator, denominator);
+    numerator /= first;
+    denominator /= first;
+    const qint64 second = std::gcd(scale, denominator);
+    scale /= second;
+    denominator /= second;
+    constexpr int maximum = std::numeric_limits<int>::max() / 120;
+    if (denominator != 1 || numerator > maximum / scale)
+        return std::nullopt;
+    return static_cast<int>(numerator * scale);
+}
+
 int Duration::notatedTicks() const noexcept
 {
+    if (base == 0)
+        return breveSixteenths().value_or(0) * ticks::Sixteenth;
     int total = baseTicks();
     int add = baseTicks() / 2;
     for (int i = 0; i < dots; ++i) {
@@ -395,12 +501,19 @@ int Duration::notatedTicks() const noexcept
 
 QString Duration::toToken() const
 {
-    return QString::number(base) + QString(dots, u'.');
+    QString token = QString::number(base) + QString(dots, u'.');
+    if (scaleNumerator != 1 || scaleDenominator != 1) {
+        token += u'*' + QString::number(scaleNumerator);
+        if (scaleDenominator != 1)
+            token += u'/' + QString::number(scaleDenominator);
+    }
+    return token;
 }
 
 QString Duration::typeName(int base)
 {
     switch (base) {
+    case 0: return QStringLiteral("breve");
     case 1: return QStringLiteral("whole");
     case 2: return QStringLiteral("half");
     case 4: return QStringLiteral("quarter");
@@ -416,7 +529,8 @@ int Event::playedTicks() const noexcept
 {
     const int notated = duration.notatedTicks();
     if (tuplet && tuplet->actual > 0)
-        return notated * tuplet->normal / tuplet->actual;  // truncating, as the seeder does
+        return static_cast<int>(std::clamp<qint64>(qint64(notated) * tuplet->normal / tuplet->actual,
+            0, std::numeric_limits<int>::max()));  // truncating, as the seeder does
     return notated;
 }
 
@@ -442,6 +556,8 @@ QString Event::toSource() const
     }
 
     out.append(duration.toToken());
+    if (lyricSyllableCount != 1)
+        out.append(u'@' + QString::number(lyricSyllableCount));
 
     // The seeder consumes everything after '%' as the dynamic, except for one
     // outer tempo mark and hairpin. Ordinary flags and \spanend must precede it.
@@ -497,7 +613,7 @@ int Measure::notatedTicks() const
 {
     int total = 0;
     for (const Event &event : events)
-        total += event.duration.notatedTicks();
+        total = ticks::addClamped(total, event.duration.notatedTicks());
     return total;
 }
 
@@ -505,7 +621,7 @@ int Measure::playedTicks() const
 {
     int total = 0;
     for (const Event &event : events)
-        total += event.playedTicks();
+        total = ticks::addClamped(total, event.playedTicks());
     return total;
 }
 
@@ -615,7 +731,7 @@ NoteStream NoteStream::parse(const QString &notes, QList<TokenIssue> *issues)
                 }
                 const QString durationToken = readToken(text, pos);
                 FlagSet flags;
-                const QString clean = stripFlags(durationToken, flags);
+                const QString clean = durationAndFlags(durationToken, flags);
                 bool missing = false;
                 bool unknown = false;
                 event.duration = parseDurationText(clean, missing, unknown);
@@ -627,6 +743,10 @@ NoteStream NoteStream::parse(const QString &notes, QList<TokenIssue> *issues)
                 event.raw = text.sliced(tokenBegin, pos - tokenBegin);
 
                 const int eventIndex = static_cast<int>(measure.events.size());
+                if (pitchText.contains(u'*') || pitchText.contains(u'@'))
+                    flags.breveError = QStringLiteral("duration scaling and counts must follow the breve duration");
+                if (!flags.breveError.isEmpty())
+                    addIssue(TokenIssue::Code::InvalidBreve, measureIndex, eventIndex, event.raw, flags.breveError);
                 if (!closed)
                     addIssue(TokenIssue::Code::UnterminatedChord, measureIndex, eventIndex,
                         event.raw);
@@ -675,7 +795,7 @@ NoteStream NoteStream::parse(const QString &notes, QList<TokenIssue> *issues)
                 }
 
                 FlagSet flags;
-                const QString clean = stripFlags(durationToken, flags);
+                const QString clean = durationAndFlags(durationToken, flags);
                 bool missing = false;
                 bool unknown = false;
                 event.duration = parseDurationText(clean, missing, unknown);
@@ -696,6 +816,12 @@ NoteStream NoteStream::parse(const QString &notes, QList<TokenIssue> *issues)
                 event.raw = token;
 
                 const int eventIndex = static_cast<int>(measure.events.size());
+                if (pitchText.contains(u'*') || pitchText.contains(u'@'))
+                    flags.breveError = QStringLiteral("duration scaling and counts must follow the breve duration");
+                if (!event.isSounding() && flags.explicitLyricCount)
+                    flags.breveError = QStringLiteral("rests and spacers cannot carry a syllable count");
+                if (!flags.breveError.isEmpty())
+                    addIssue(TokenIssue::Code::InvalidBreve, measureIndex, eventIndex, token, flags.breveError);
                 if (missing)
                     addIssue(TokenIssue::Code::MissingDuration, measureIndex, eventIndex, token);
                 if (unknown)
@@ -752,7 +878,7 @@ void NoteStream::reindex()
             event.measureIndex = m;
             event.indexInMeasure = e;
             event.tickInMeasure = tick;
-            tick += event.playedTicks();
+            tick = ticks::addClamped(tick, event.playedTicks());
             event.slotIndex = counter.isSlot(event) ? slot++ : -1;
         }
     }

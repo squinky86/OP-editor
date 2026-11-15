@@ -133,6 +133,16 @@ QPainterPath aikenNotehead(AikenShape shape, bool filled, bool stemUp)
     return notehead(filled);
 }
 
+QPainterPath aikenBreveNotehead(AikenShape shape, bool stemUp)
+{
+    QPainterPath head = aikenNotehead(shape, false, stemUp);
+    const QRectF bounds = head.boundingRect();
+    for (const qreal x : {bounds.left() - 0.43, bounds.left() - 0.18,
+             bounds.right() + 0.18, bounds.right() + 0.43})
+        head.addRect(QRectF(x - 0.06, -0.8, 0.12, 1.6));
+    return head;
+}
+
 QPainterPath notehead(bool filled)
 {
     QPainterPath head = tiltedOval(1.35, 0.98, -22);
@@ -289,6 +299,10 @@ QPainterPath rest(int durationBase)
 {
     QPainterPath path;
     switch (durationBase) {
+    case 0:
+        // Fills the space between the third and fourth staff lines.
+        path.addRect(QRectF(-0.45, -1.0, 0.90, 1.0));
+        return path;
     case 1:
         // Hangs from the fourth line.
         path.addRect(QRectF(-0.55, -1.0, 1.10, 0.50));

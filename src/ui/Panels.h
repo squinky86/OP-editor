@@ -101,10 +101,16 @@ public:
 private:
     void commitPart(QObject *control);
     void commitTempo();
+    void commitRhythm(QObject *control);
 
     Session *m_session = nullptr;
     bool m_loading = false;
     QLabel *m_noteInfo = nullptr;
+    QComboBox *m_noteDuration = nullptr;
+    QSpinBox *m_noteDots = nullptr;
+    QSpinBox *m_scaleNumerator = nullptr;
+    QSpinBox *m_scaleDenominator = nullptr;
+    QSpinBox *m_syllableCount = nullptr;
     QComboBox *m_tempoMark = nullptr;
     QCheckBox *m_tempoEnd = nullptr;
     QComboBox *m_partSelector = nullptr;

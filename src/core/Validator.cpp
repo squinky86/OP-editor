@@ -292,9 +292,14 @@ QList<Finding> validate(
                 break;
             case TokenIssue::Code::UnknownDuration:
                 add(Severity::Error, QStringLiteral("E-DUR-UNKNOWN"),
-                    QStringLiteral("`%1` has duration \"%2\", which is not one of 1 2 4 8 16 32 "
+                    QStringLiteral("`%1` has duration \"%2\", which is not one of 0 1 2 4 8 16 32 "
                                    "64; the seeder would silently use a quarter note")
                         .arg(issue.token, issue.detail),
+                    part.name, measure, issue.eventIndex);
+                break;
+            case TokenIssue::Code::InvalidBreve:
+                add(Severity::Error, QStringLiteral("E-BREVE"),
+                    QStringLiteral("`%1`: %2").arg(issue.token, issue.detail),
                     part.name, measure, issue.eventIndex);
                 break;
             case TokenIssue::Code::UnknownDynamic:
@@ -346,6 +351,58 @@ QList<Finding> validate(
                 break;
             }
         }
+    }
+
+    // Breve recitations are independent onsets with exact durations. Check the
+    // structured model as well as parse diagnostics so Inspector edits are
+    // validated immediately, before a save/reload.
+    QList<PhraseBreak> recitationBoundaries = doc.allPhraseBreaks();
+    recitationBoundaries.append(doc.nonBreakingFormatResets.valueOr({}));
+    for (const Part &part : doc.parts) {
+        bool tied = false, slur = false, dashed = false, beam = false;
+        qint64 total = 0;
+        for (const Measure &measure : part.stream.measures()) {
+            qint64 tick = 0;
+            for (const Event &event : measure.events) {
+                const auto fail = [&](const QString &reason) {
+                    add(Severity::Error, QStringLiteral("E-BREVE"), reason,
+                        part.name, event.measureIndex + 1, event.indexInMeasure);
+                };
+                if (event.duration.base == 0) {
+                    if (!event.duration.breveSixteenths())
+                        fail(QStringLiteral("breve duration must be a positive whole number of sixteenth notes within the supported timing range"));
+                    if (event.tuplet)
+                        fail(QStringLiteral("breves inside explicit tuplets are not supported"));
+                } else if (event.duration.scaleNumerator != 1 || event.duration.scaleDenominator != 1
+                    || event.lyricSyllableCount != 1) {
+                    fail(QStringLiteral("duration scaling and numeric syllable counts require a breve (0)"));
+                }
+                if (event.lyricSyllableCount <= 0)
+                    fail(QStringLiteral("syllable count must be a positive integer"));
+                if (event.lyricSyllableCount > 1) {
+                    if (!event.isSounding())
+                        fail(QStringLiteral("rests and spacers cannot carry a syllable count"));
+                    if (tied || slur || dashed || beam || event.tie || event.slurStart || event.slurEnd
+                        || event.dashedSlurStart || event.dashedSlurEnd || event.beamStart || event.beamEnd)
+                        fail(QStringLiteral("a recitation must be an independent onset, without ties, slurs, or beams"));
+                    for (const PhraseBreak &boundary : recitationBoundaries) {
+                        const qint64 at = qint64(boundary.tick) * ticks::PerPhraseTick;
+                        if (boundary.measure == event.measureIndex + 1
+                            && at > tick && at < tick + event.playedTicks())
+                            fail(QStringLiteral("a phrase break or format reset cannot fall inside a recitation"));
+                    }
+                }
+                tied = event.tie && event.isSounding();
+                slur = (slur || event.slurStart) && !event.slurEnd;
+                dashed = (dashed || event.dashedSlurStart) && !event.dashedSlurEnd;
+                beam = (beam || event.beamStart) && !event.beamEnd;
+                tick += event.playedTicks();
+                total += event.playedTicks();
+            }
+        }
+        if (total > ticks::MaxTimeline)
+            add(Severity::Error, QStringLiteral("E-BREVE"),
+                QStringLiteral("score duration exceeds the supported timing range"), part.name);
     }
 
     // ----------------------------------------------------------------- measures
@@ -409,6 +466,8 @@ QList<Finding> validate(
         }
 
         const int slotCount = static_cast<int>(alignment.lyricSlots.size());
+        for (const QString &error : alignment.capacityErrors)
+            add(Severity::Error, QStringLiteral("E-BREVE-LYRICS"), error, part.name);
         QSet<int> covered;
         for (const AttachedSection &section : alignment.sections) {
             const int syllables = static_cast<int>(section.syllables.size());
@@ -416,7 +475,7 @@ QList<Finding> validate(
             for (int slot = section.slotOffset; slot < last && slot < slotCount; ++slot)
                 covered.insert(slot);
 
-            if (section.slotOffset >= slotCount && syllables > 0) {
+            if (!alignment.strictCapacity && section.slotOffset >= slotCount && syllables > 0) {
                 // Nothing attaches at all. This is the established idiom for a
                 // part that sings only some sections (song 103's Bass2 answers
                 // the chorus and inherits verse text it never sings), so it is
@@ -429,7 +488,7 @@ QList<Finding> validate(
                         .arg(section.slotOffset)
                         .arg(slotCount),
                     part.name, -1, -1, section.key, -1);
-            } else if (last > slotCount) {
+            } else if (!alignment.strictCapacity && last > slotCount) {
                 add(Severity::Error, QStringLiteral("E-SLOTS"),
                     QStringLiteral("%1 syllables from slot %2, but the part has only %3 lyric "
                                    "slots — the seeder drops the last %4 without complaint")
@@ -439,7 +498,7 @@ QList<Finding> validate(
                         .arg(last - slotCount),
                     part.name, -1, -1, section.key, slotCount);
             }
-            if (!section.isChorus && !section.isCoda && alignment.maxVerseLength > 0
+            if (!alignment.strictCapacity && !section.isChorus && !section.isCoda && alignment.maxVerseLength > 0
                 && syllables != alignment.maxVerseLength) {
                 add(Severity::Error, QStringLiteral("E-SLOTS"),
                     QStringLiteral("verse has %1 syllables but the longest verse of this part has "
@@ -747,7 +806,7 @@ QList<Finding> validate(
                         accents[part.name].insert(key);
                     if (event.marcato && !event.isSpacer())
                         marcatos[part.name].insert(key);
-                    tick += event.playedTicks();
+                    tick = ticks::addClamped(tick, event.playedTicks());
                 }
             }
         }
@@ -849,7 +908,7 @@ QList<Finding> validate(
                 bool boundary = internal == 0;
                 int tick = 0;
                 for (const Event &event : measure.events) {
-                    tick += event.playedTicks();
+                    tick = ticks::addClamped(tick, event.playedTicks());
                     if (tick == internal)
                         boundary = true;
                 }
@@ -878,11 +937,11 @@ QList<Finding> validate(
                     QList<int> tickOf;
                     for (const Event &event : measure.events) {
                         tickOf.append(tick);
-                        tick += event.playedTicks();
+                        tick = ticks::addClamped(tick, event.playedTicks());
                     }
                     const int begin = tickOf.value(group.members.first().eventIndex);
-                    const int end = tickOf.value(group.members.last().eventIndex)
-                        + group.members.last().event->playedTicks();
+                    const int end = ticks::addClamped(tickOf.value(group.members.last().eventIndex),
+                        group.members.last().event->playedTicks());
                     if (internal > begin && internal < end) {
                         add(Severity::Warning, QStringLiteral("R9.4"),
                             QStringLiteral("%1 \"%2\" falls inside a melisma (ticks %3–%4)")

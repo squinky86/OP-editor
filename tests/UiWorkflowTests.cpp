@@ -83,6 +83,146 @@ class UiWorkflowTests : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+    void breveInspectorScoreAndLyricsPreserveSong839()
+    {
+        QFile fixture(QFINDTESTDATA("fixtures/breve-839.toml"));
+        QVERIFY(fixture.open(QIODevice::ReadOnly));
+        const QByteArray original = fixture.readAll();
+        QTemporaryDir dir;
+        write(QDir(dir.path()), "song.toml", original);
+        write(QDir(dir.path()), "song_es.toml", "title = 'Spanish'\n");
+        Session session;
+        QVERIFY(session.openSong(dir.filePath("song.toml")));
+        ScoreView score(&session);
+        InspectorPanel inspector(&session);
+        LyricsPanel lyrics(&session);
+        const int soprano = static_cast<int>(std::find_if(session.effectiveDocument().parts.begin(),
+            session.effectiveDocument().parts.end(), [](const Part &p) { return p.name == "Soprano"; })
+            - session.effectiveDocument().parts.begin());
+        session.setSelection({soprano, 0, 0});
+        auto *duration = inspector.findChild<QComboBox *>("noteDuration");
+        auto *numerator = inspector.findChild<QSpinBox *>("noteScaleNumerator");
+        auto *denominator = inspector.findChild<QSpinBox *>("noteScaleDenominator");
+        auto *count = inspector.findChild<QSpinBox *>("noteSyllableCount");
+        QVERIFY(duration && numerator && denominator && count);
+        QCOMPARE(duration->currentData().toInt(), 0);
+        QCOMPARE(count->value(), 7);
+        QVERIFY(count->isEnabled());
+        QCOMPARE(session.currentBytes(), original);
+        score.resize(1000, 800);
+        score.show();
+        QCoreApplication::processEvents();
+        score.viewport()->grab();
+        QVERIFY(!score.eventBoxes().isEmpty());
+        for (const auto &box : score.eventBoxes()) {
+            if (box.measureIndex == 0)
+                QVERIFY(box.stem.isNull());
+        }
+        QCOMPARE(countBySeverity(session.findings(), Severity::Error), 0);
+        QTest::keyClick(&score, Qt::Key_Up);
+        QVERIFY(session.currentBytes().contains("c''0@7"));
+        QCOMPARE(session.selectedEvent()->lyricSyllableCount, 7);
+        session.undoStack()->undo();
+        QCOMPARE(session.currentBytes(), original);
+        QTest::keyClick(&score, Qt::Key_4);
+        QCOMPARE(session.selectedEvent()->duration.base, 4);
+        QCOMPARE(session.selectedEvent()->lyricSyllableCount, 1);
+        QVERIFY(!count->isEnabled());
+        session.undoStack()->undo();
+        QTest::keyClick(&score, Qt::Key_0);
+        QCOMPARE(session.currentBytes(), original);
+        session.setSelection({soprano, 6, 0});
+        QCOMPARE(denominator->value(), 2);
+        QCOMPARE(count->value(), 2);
+        denominator->setValue(4);
+        QCOMPARE(session.selectedEvent()->playedTicks(), 96);
+        QVERIFY(session.currentBytes().contains("a'0*1/4@2"));
+        session.undoStack()->undo();
+        QCOMPARE(denominator->value(), 2);
+        count->setValue(3);
+        QCOMPARE(session.selectedEvent()->lyricSyllableCount, 3);
+        QVERIFY(countBySeverity(session.findings(), Severity::Error) > 0);
+        session.undoStack()->undo();
+        QCOMPARE(session.currentBytes(), original);
+        QTest::keyClick(&score, Qt::Key_R);
+        QCOMPARE(session.selectedEvent()->lyricSyllableCount, 1);
+        QVERIFY(!count->isEnabled());
+        session.undoStack()->undo();
+
+        lyrics.focusSlot("Soprano", 0);
+        auto *grid = lyrics.findChild<QTableWidget *>();
+        QVERIFY(grid);
+        QCOMPARE(grid->columnCount(), 15);
+        QCOMPARE(grid->item(2, 0)->text(), QStringLiteral("For all the saints who from their"));
+        grid->item(2, 0)->setText("For all Thy saints who from their");
+        QVERIFY(session.currentBytes().contains("For all Thy saints who from their la -- bors rest,"));
+        QCOMPARE(countBySeverity(session.findings(), Severity::Error), 0);
+        session.undoStack()->undo();
+        QCOMPARE(session.currentBytes(), original);
+        // Shared recitation text must be edited on its own card.
+        QSignalSpy status(&lyrics, &LyricsPanel::statusMessage);
+        grid->item(2, 12)->setText("Glo -- ry");
+        QCOMPARE(session.currentBytes(), original);
+        QVERIFY(!status.isEmpty());
+
+        session.setCurrentLanguage("es");
+        session.setSelection({soprano, 6, 0});
+        numerator->setValue(2);
+        QVERIFY(session.currentBytes().contains("a'0*2/2@2"));
+        QVERIFY(!session.currentBytes().contains("[parts.Alto]"));
+        QVERIFY(session.save());
+        QCOMPARE(session.selectedEvent()->duration, (Duration {0, 0, 1, 1}));
+        session.setCurrentLanguage("en");
+        QCOMPARE(session.currentBytes(), original);
+    }
+
+    void song839RendersAtCompactAndLargeSizes()
+    {
+        QFile fixture(QFINDTESTDATA("fixtures/breve-839.toml"));
+        QVERIFY(fixture.open(QIODevice::ReadOnly));
+        QTemporaryDir dir;
+        write(QDir(dir.path()), "song.toml", fixture.readAll());
+        MainWindow window;
+        window.openPath(dir.filePath("song.toml"));
+        window.show();
+        auto *score = window.findChild<ScoreView *>();
+        QVERIFY(score);
+        score->setShowAllVerses(true);
+        const QString review = qEnvironmentVariable("OPE_REVIEW_DIR");
+        for (const QSize &size : {QSize(1000, 760), QSize(1600, 1100)}) {
+            window.resize(size);
+            QCoreApplication::processEvents();
+            const auto shot = window.grab();
+            QVERIFY(!shot.isNull());
+            QVERIFY(!score->eventBoxes().isEmpty());
+            for (const auto &system : score->systems()) {
+                for (const auto &measure : system.measures)
+                    QVERIFY(measure.ticksMatch);
+            }
+            if (!review.isEmpty())
+                QVERIFY(shot.save(QDir(review).filePath(QStringLiteral("839-%1.png").arg(size.width()))));
+            auto *details = window.findChild<QTabWidget *>("detailsTabs");
+            QVERIFY(details);
+            details->setCurrentIndex(1);
+            const auto box = score->eventBoxes().first();
+            QTest::mouseClick(score->viewport(), Qt::LeftButton, Qt::NoModifier,
+                box.head.toPoint() - QPoint(score->horizontalScrollBar()->value(), score->verticalScrollBar()->value()));
+            QCoreApplication::processEvents();
+            QCOMPARE(window.size(), size);
+            QTest::qWait(30); // settle nested form and scroll-area layout requests
+            for (const QString &name : {QStringLiteral("noteDuration"), QStringLiteral("noteDots"),
+                     QStringLiteral("noteScaleNumerator"), QStringLiteral("noteScaleDenominator"),
+                     QStringLiteral("noteSyllableCount")}) {
+                const auto *control = window.findChild<QWidget *>(name);
+                QVERIFY(control);
+                QVERIFY2(control->height() >= control->minimumSizeHint().height(), qPrintable(name));
+            }
+            if (!review.isEmpty())
+                QVERIFY(window.grab().save(QDir(review).filePath(QStringLiteral("839-inspector-%1.png").arg(size.width()))));
+            details->setCurrentIndex(0);
+        }
+    }
+
     void formatResetShortcutAndFourthRulerLaneAreIndependent()
     {
         QTemporaryDir dir;

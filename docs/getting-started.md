@@ -91,6 +91,35 @@ number, then click the result.
   information, amber for warnings, and red for errors. Clicking a
   navigable finding moves to its note or lyric slot.
 
+### Breves and recitation
+
+Select a note and press **0**, or choose **breve** under **Inspector ▸ Duration**.
+A breve uses `0` in the source and lasts two whole notes. Inspector also edits
+dots, the breve scale, and the number of source syllables sung on that onset.
+Notes, chords, rests, and spacers support breve durations; only sounding notes
+and chords can have a syllable count.
+
+Song 839, *For All the Saints*, uses `b'0@7` for seven recited syllables and
+`a'0*1/2@2` for two syllables over a whole note's duration. The suffix order is
+dots, `*N/D` (or `*N`), `@count`, then ordinary markings. The score preserves
+the Aiken shape with paired breve side bars, including on scaled breves.
+Playback holds one note for the scaled duration; the count changes lyric
+consumption, not note timing.
+
+The alignment grid puts a recitation in one cell. Edit its text while retaining
+the syllable count and any internal ` -- ` separators. To change the count,
+edit the verse text and Inspector's **Syllables** value together. Shared text
+such as `@s1` remains editable on its own lyric card. Translation edits preserve
+the base song and inherit unedited voices.
+
+Parts containing breves require lyrics to match each section's exact syllable
+capacity. Scaling applies after dots and must produce a positive whole number
+of sixteenth notes. Problems reports invalid scales, recitations consuming `_`,
+section boundaries inside recitations, and unsupported ties, slurs, beams,
+internal phrase breaks or row resets. Breves cannot appear in explicit tuplets.
+Changing a breve to an ordinary duration clears its scale and recitation count;
+Undo restores them.
+
 ## 3. Make and validate an edit
 
 Edit through Score, Lyrics, Source, Song, or Inspector. The window title

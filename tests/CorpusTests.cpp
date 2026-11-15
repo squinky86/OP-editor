@@ -181,6 +181,7 @@ private Q_SLOTS:
                     for (qsizetype e = 0; e < before.size(); ++e) {
                         if (before.at(e).pitches != after.at(e).pitches
                             || !(before.at(e).duration == after.at(e).duration)
+                            || before.at(e).lyricSyllableCount != after.at(e).lyricSyllableCount
                             || before.at(e).kind != after.at(e).kind
                             || before.at(e).dynamic != after.at(e).dynamic
                             || before.at(e).hairpin != after.at(e).hairpin

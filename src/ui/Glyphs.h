@@ -28,6 +28,8 @@ enum class AikenShape { Do, Re, Mi, Fa, Sol, La, Ti };
 /// A filled (quarter or shorter) or hollow (whole/half) Aiken notehead.
 /// Fa heads mirror with the stem direction, as they do in LilyPond.
 [[nodiscard]] QPainterPath aikenNotehead(AikenShape shape, bool filled, bool stemUp = true);
+/// Hollow Aiken head with paired vertical bars on either side, without a stem.
+[[nodiscard]] QPainterPath aikenBreveNotehead(AikenShape shape, bool stemUp = true);
 
 /// Filled or hollow notehead, centred on the origin, one staff space tall.
 [[nodiscard]] QPainterPath notehead(bool filled);
@@ -45,7 +47,7 @@ enum class AikenShape { Do, Re, Mi, Fa, Sol, La, Ti };
 [[nodiscard]] QPainterPath natural();
 [[nodiscard]] QPainterPath doubleSharp();
 [[nodiscard]] QPainterPath doubleFlat();
-/// Rest for a duration base (1, 2, 4, 8, 16, 32, 64), positioned so the origin
+/// Rest for a duration base (0, 1, 2, 4, 8, 16, 32, 64), positioned so the origin
 /// sits on the staff's middle line.
 [[nodiscard]] QPainterPath rest(int durationBase);
 /// A note flag for an unbeamed eighth or shorter; `count` is the number of hooks.

@@ -133,11 +133,13 @@ QStringList expandedSyllables(const SongDocument &doc, const Part *part, const Q
 
 /// How many syllables `key` needs from a voice, or -1 when that voice does not
 /// sing it (a shared template, or a section it has no slots for).
-int requiredSyllables(const PartAlignment &alignment, const QString &key)
+qint64 requiredSyllables(const PartAlignment &alignment, const QString &key)
 {
     for (const AttachedSection &section : alignment.sections) {
         if (section.key != key)
             continue;
+        if (section.requiredSyllables >= 0)
+            return section.requiredSyllables;
         if (section.isChorus || section.isCoda)
             return std::max(0, static_cast<int>(alignment.lyricSlots.size()) - section.slotOffset);
         return alignment.maxVerseLength;
@@ -622,7 +624,7 @@ void LyricsPanel::updateCounter(const EditorRef &row)
     const QStringList names = row.partName.isEmpty() ? partsUsingDefault(row.key)
                                                      : QStringList { row.partName };
     for (const QString &partName : names) {
-        const int required = requiredSyllables(m_session->alignment(partName), row.key);
+        const qint64 required = requiredSyllables(m_session->alignment(partName), row.key);
         if (required < 0)
             continue;
         anyKnown = true;
@@ -817,7 +819,7 @@ QList<LyricsPanel::GridColumn> LyricsPanel::gridColumns(
             if (!carriesLyric && !event.isRest())
                 continue;
             columns.append(GridColumn { measureIndex, eventIndex, event.tickInMeasure,
-                event.tickInMeasure + event.playedTicks(), carriesLyric ? lyricSlot : -1,
+                ticks::addClamped(event.tickInMeasure, event.playedTicks()), carriesLyric ? lyricSlot : -1,
                 event.isRest() });
             if (carriesLyric)
                 ++lyricSlot;
@@ -1097,12 +1099,14 @@ void LyricsPanel::rebuildGrid()
                     if (position.eventIndex < measure.events.size()) {
                         const Event &event = measure.events.at(position.eventIndex);
                         text = event.isRest()
-                            ? tr("rest/%1").arg(event.duration.base)
+                            ? tr("rest/%1").arg(event.duration.toToken())
                             : event.pitches.isEmpty() ? QStringLiteral("—")
                             : QStringLiteral("%1%2/%3")
                                   .arg(event.pitches.first().step)
                                   .arg(event.pitches.first().octave)
-                                  .arg(event.duration.base);
+                                  .arg(event.duration.toToken());
+                        if (event.lyricSyllableCount > 1)
+                            text += tr(" @%1").arg(event.lyricSyllableCount);
                     }
                 }
                 auto *item = new QTableWidgetItem(text);
@@ -1119,14 +1123,19 @@ void LyricsPanel::rebuildGrid()
                     const int lyricSlot = columns.at(column).lyricSlot;
                     const bool inSection = lyricSlot >= section.slotOffset
                         && lyricSlot < section.slotOffset + section.syllables.size();
-                    auto *item = new QTableWidgetItem(
-                        inSection ? alignment.syllableAt(section, lyricSlot) : QString());
+                    const int local = lyricSlot - section.slotOffset;
+                    auto *item = new QTableWidgetItem(inSection
+                        ? section.sourceTexts.value(local, alignment.syllableAt(section, lyricSlot)) : QString());
                     if (!inSection) {
                         item->setFlags(Qt::ItemIsEnabled);
                         item->setBackground(colorMelisma());
                     } else {
                         item->setData(Qt::UserRole, section.key);
-                        item->setData(Qt::UserRole + 1, lyricSlot - section.slotOffset);
+                        item->setData(Qt::UserRole + 1, section.sourceOffsets.value(local, local));
+                        item->setData(Qt::UserRole + 2, section.sourceCounts.value(local, 1));
+                        if (section.sourceCounts.value(local, 1) > 1)
+                            item->setToolTip(tr("%1 syllables sung at one recitation onset. Keep ` -- ` between syllables of a word when editing.")
+                                .arg(section.sourceCounts.at(local)));
                         if (item->text() == QLatin1String("_"))
                             item->setBackground(colorPlaceholder());
                     }
@@ -1156,6 +1165,8 @@ void LyricsPanel::rebuildGrid()
                 hints.append(tr("refrain-first: the chorus starts at slot 0, verses follow it"));
             if (!alignment.errors.isEmpty())
                 hints.append(alignment.errors.join(QStringLiteral("; ")));
+            if (!alignment.capacityErrors.isEmpty())
+                hints.append(alignment.capacityErrors.join(QStringLiteral("; ")));
             hints.append(tr("Grey cells take no syllable — a rest, melisma continuation, or "
                             "outside this section's range."));
             hints.append(tr("Click the <b>break</b> row to break the line after a syllable or rest; "
@@ -1184,8 +1195,15 @@ void LyricsPanel::commitCell(int row, int column)
         return;
     const QString key = item->data(Qt::UserRole).toString();
     const int indexInSection = item->data(Qt::UserRole + 1).toInt();
+    const int count = std::max(1, item->data(Qt::UserRole + 2).toInt());
     if (key.isEmpty())
         return;
+    const QString replacement = item->text().trimmed();
+    if (count > 1 && LyricSection { replacement, {}, {}, false }.syllables().size() != count) {
+        Q_EMIT statusMessage(tr("This recitation takes %1 syllables. Use the verse editor and Inspector to change its capacity.").arg(count));
+        rebuildGrid();
+        return;
+    }
 
     const QString partName = gridPartName();
     const SongDocument &doc = m_session->effectiveDocument();
@@ -1202,22 +1220,28 @@ void LyricsPanel::commitCell(int row, int column)
         = original.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
     int syllableIndex = 0;
     int target = -1;
-    for (int i = 0; i < tokens.size() && target < 0; ++i) {
+    int lastTarget = -1;
+    bool shared = false;
+    for (int i = 0; i < tokens.size() && syllableIndex < indexInSection + count; ++i) {
         const QString &token = tokens.at(i);
         if (token == QLatin1String("--"))
             continue;
         if (token.startsWith(u'@') && SongDocument::isSharedKey(QStringView(token).sliced(1))) {
-            syllableIndex += static_cast<int>(
+            const int capacity = static_cast<int>(
                 LyricSection { sharedText(doc, part, token.sliced(1)), {}, {}, false }
                     .syllables()
                     .size());
+            shared |= syllableIndex < indexInSection + count && syllableIndex + capacity > indexInSection;
+            syllableIndex += capacity;
             continue;
         }
         if (syllableIndex == indexInSection)
             target = i;
+        if (syllableIndex == indexInSection + count - 1)
+            lastTarget = i;
         ++syllableIndex;
     }
-    if (target < 0) {
+    if (target < 0 || lastTarget < 0 || shared) {
         // The syllable belongs to a shared section, and editing it here would
         // silently write it into this verse instead of into lyrics.sN.
         Q_EMIT statusMessage(
@@ -1225,7 +1249,8 @@ void LyricsPanel::commitCell(int row, int column)
         rebuildGrid();
         return;
     }
-    tokens[target] = item->text().trimmed();
+    tokens.erase(tokens.begin() + target, tokens.begin() + lastTarget + 1);
+    tokens.insert(target, replacement);
     commitText(m_session->currentLanguage(), key, perPart ? partName : QString(),
         tokens.join(u' '));
 }

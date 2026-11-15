@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added breve (`0`) support, including song 839: exact duration scaling, recitation
+  syllable counts, grouped lyric editing, Aiken breve heads and rests, Inspector
+  controls and the **0** shortcut, playback timing, and upstream validation rules.
 - Added `\pocorit` from the updated song TOML format, including song 817:
   lossless parsing and editing, the **poco rit.** Inspector choice and score
   label, and playback slowing to 80% of the active tempo before restoring the

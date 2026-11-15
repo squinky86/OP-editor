@@ -17,6 +17,7 @@
 #include <QStringList>
 
 #include <array>
+#include <limits>
 #include <optional>
 
 namespace ope {
@@ -26,6 +27,7 @@ namespace ope {
 /// Internal resolution, matching the seeder: whole = 192, quarter = 48, so a
 /// triplet eighth (24 * 2/3) stays an integer at 16.
 namespace ticks {
+inline constexpr int Breve = 384;
 inline constexpr int Whole = 192;
 inline constexpr int Half = 96;
 inline constexpr int Quarter = 48;
@@ -33,6 +35,15 @@ inline constexpr int Eighth = 24;
 inline constexpr int Sixteenth = 12;
 inline constexpr int ThirtySecond = 6;
 inline constexpr int SixtyFourth = 3;
+inline constexpr int MaxTimeline = std::numeric_limits<int>::max() / 10; ///< largest MIDI clock
+
+/// Keep invalid, oversized scores inspectable until their timing error is fixed.
+[[nodiscard]] constexpr int addClamped(int left, int right) noexcept
+{
+    const qint64 sum = qint64(left) + right;
+    return sum > std::numeric_limits<int>::max() ? std::numeric_limits<int>::max()
+        : sum < 0 ? 0 : static_cast<int>(sum);
+}
 
 /// Phrase-break strings count 64ths (quarter = 16). Three internal ticks each.
 inline constexpr int PerPhraseTick = 3;
@@ -91,10 +102,15 @@ struct Pitch {
 // -- duration -----------------------------------------------------------------
 
 struct Duration {
-    int base = 4;  ///< 1, 2, 4, 8, 16, 32, 64
+    int base = 4;  ///< 0 (breve), 1, 2, 4, 8, 16, 32, 64
     int dots = 0;
+    int scaleNumerator = 1;    ///< breve-only multiplier, applied after dots
+    int scaleDenominator = 1;
 
     [[nodiscard]] int baseTicks() const noexcept;
+    /// Exact breve duration on the seeder's common sixteenth-note grid.
+    /// Invalid/off-grid/overflowing values have no duration.
+    [[nodiscard]] std::optional<int> breveSixteenths() const noexcept;
     [[nodiscard]] int notatedTicks() const noexcept;
     [[nodiscard]] QString toToken() const;
     [[nodiscard]] bool operator==(const Duration &) const = default;
@@ -123,6 +139,7 @@ struct Event {
     EventKind kind = EventKind::Note;
     QList<Pitch> pitches;  ///< >1 means a chord; empty for rest/spacer
     Duration duration;
+    int lyricSyllableCount = 1; ///< one recitation phrase at this onset
     std::optional<Tuplet> tuplet;
 
     bool tie = false;
@@ -172,6 +189,7 @@ struct TokenIssue {
     enum class Code {
         MissingDuration,
         UnknownDuration,
+        InvalidBreve,
         UnknownDynamic,
         UndocumentedDynamic,
         UnknownSpanner,

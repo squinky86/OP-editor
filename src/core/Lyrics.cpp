@@ -220,6 +220,7 @@ PartAlignment alignPart(const SongDocument &doc, const Part &part)
         const QList<Event> &events = measures.at(m).events;
         for (int e = 0; e < events.size(); ++e) {
             const Event &event = events.at(e);
+            alignment.strictCapacity |= event.duration.base == 0;
             const bool isSlot = counter.isSlot(event);
             chorusPending |= event.chorusStart;
             codaPending |= event.codaStart;
@@ -237,12 +238,12 @@ PartAlignment alignPart(const SongDocument &doc, const Part &part)
                     alignment.codaStartSlot = static_cast<int>(alignment.lyricSlots.size());
                 chorusPending = false;
                 codaPending = false;
-                alignment.lyricSlots.append(Slot { m, e, absoluteTick + tickInMeasure, tickInMeasure,
-                    dashedHere && !event.dashedSlurStart });
+                alignment.lyricSlots.append(Slot { m, e, ticks::addClamped(absoluteTick, tickInMeasure), tickInMeasure,
+                    dashedHere && !event.dashedSlurStart, std::max(1, event.lyricSyllableCount) });
             }
-            tickInMeasure += event.playedTicks();
+            tickInMeasure = ticks::addClamped(tickInMeasure, event.playedTicks());
         }
-        absoluteTick += tickInMeasure;
+        absoluteTick = ticks::addClamped(absoluteTick, tickInMeasure);
     }
 
     // -- lyric texts
@@ -268,6 +269,10 @@ PartAlignment alignPart(const SongDocument &doc, const Part &part)
     }
     alignment.chorusFirst = alignment.chorusStartSlot.value_or(-1) == 0;
 
+    QList<qint64> capacities { 0 };
+    for (const Slot &slot : alignment.lyricSlots)
+        capacities.append(capacities.last() + slot.capacity);
+
     for (auto it = texts.constBegin(); it != texts.constEnd(); ++it) {
         const QString &key = it.key();
         const bool isChorus = SongDocument::isChorusKey(key);
@@ -281,6 +286,7 @@ PartAlignment alignPart(const SongDocument &doc, const Part &part)
         section.isCoda = isCoda;
         section.verseNumber = (isChorus || isCoda) ? 1 : std::max(1, key.toInt());
         section.syllables = splitSyllables(it.value());
+        section.sourceSyllableCount = static_cast<int>(section.syllables.size());
         section.textInherited = inherited.contains(key);
 
         if (isCoda) {
@@ -294,6 +300,87 @@ PartAlignment alignPart(const SongDocument &doc, const Part &part)
                 section.slotOffset = alignment.chorusStartSlot.value_or(0);
         } else {
             section.slotOffset = alignment.chorusFirst ? alignment.maxChorusLength : 0;
+        }
+        if (alignment.strictCapacity) {
+            const auto position = [&](std::optional<int> onset) -> std::optional<qint64> {
+                return onset ? std::optional<qint64>(capacities.at(*onset)) : std::nullopt;
+            };
+            const auto chorus = position(alignment.chorusStartSlot);
+            const auto coda = position(alignment.codaStartSlot);
+            const qint64 offset = isChorus ? chorus.value_or(alignment.maxVerseLength)
+                : isCoda ? coda.value_or(0)
+                : alignment.chorusFirst ? alignment.maxChorusLength : 0;
+            qint64 end = capacities.last();
+            for (const auto boundary : {chorus ? chorus
+                        : alignment.maxChorusLength > 0 ? std::optional<qint64>(alignment.maxVerseLength) : std::nullopt,
+                     alignment.chorusFirst && alignment.hasVerseLyrics
+                        ? std::optional<qint64>(alignment.maxChorusLength) : std::nullopt,
+                     coda}) {
+                if (boundary && *boundary > offset)
+                    end = std::min(end, *boundary);
+            }
+            section.requiredSyllables = std::max<qint64>(0, end - offset);
+            const auto fail = [&](const QString &message) {
+                alignment.capacityErrors.append(QStringLiteral("lyrics.%1: %2").arg(key, message));
+            };
+            if (offset > capacities.last() || section.sourceSyllableCount != end - offset)
+                fail(QStringLiteral("lyric count does not match breve/ordinary note capacities "
+                                    "(section capacity %1, source syllables %2)")
+                         .arg(section.requiredSyllables).arg(section.sourceSyllableCount));
+            if (!capacities.contains(offset) || !capacities.contains(end))
+                fail(QStringLiteral("section boundary falls inside a recitation"));
+
+            // Keep one displayed/editable slot per musical onset. Source
+            // capacities affect lyric consumption, never timing or note count.
+            const QStringList source = section.syllables;
+            const QStringList tokens = it.value().split(
+                QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+            QList<int> tokenIndices;
+            for (int i = 0; i < tokens.size(); ++i) {
+                if (tokens.at(i) != QLatin1String("--"))
+                    tokenIndices.append(i);
+            }
+            section.syllables.clear();
+            section.slotOffset = static_cast<int>(alignment.lyricSlots.size());
+            int consumed = 0;
+            for (int i = 0; i < alignment.lyricSlots.size(); ++i) {
+                if (capacities.at(i) < offset || capacities.at(i) >= end)
+                    continue;
+                section.slotOffset = std::min(section.slotOffset, i);
+                const int count = std::min<int>(alignment.lyricSlots.at(i).capacity,
+                    static_cast<int>(source.size()) - consumed);
+                if (count <= 0)
+                    break;
+                QString joined;
+                for (int j = 0; j < count; ++j) {
+                    const int index = consumed + j;
+                    if (j > 0 && tokens.value(tokenIndices.at(index) - 1) != QLatin1String("--"))
+                        joined += u' ';
+                    joined += source.at(index);
+                    if (alignment.lyricSlots.at(i).capacity > 1 && source.at(index) == QLatin1String("_"))
+                        fail(QStringLiteral("a recitation cannot consume a melisma placeholder (_)"));
+                }
+                section.syllables.append(joined);
+                section.sourceOffsets.append(consumed);
+                section.sourceCounts.append(count);
+                const int start = tokenIndices.at(consumed);
+                const int last = tokenIndices.at(consumed + count - 1);
+                section.sourceTexts.append(tokens.sliced(start, last - start + 1).join(u' '));
+                consumed += count;
+            }
+            // Preserve unattachable text in the model so overflow remains visible.
+            while (consumed < source.size()) {
+                section.syllables.append(source.at(consumed));
+                section.sourceOffsets.append(consumed);
+                section.sourceCounts.append(1);
+                section.sourceTexts.append(source.at(consumed++));
+            }
+        } else {
+            for (int i = 0; i < section.syllables.size(); ++i) {
+                section.sourceOffsets.append(i);
+                section.sourceCounts.append(1);
+                section.sourceTexts.append(section.syllables.at(i));
+            }
         }
         alignment.sections.append(section);
     }

@@ -13,6 +13,31 @@ class GlyphTests : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+    void brevesKeepEveryAikenShapeWithPairedSideBars()
+    {
+        for (const AikenShape shape : {AikenShape::Do, AikenShape::Re, AikenShape::Mi,
+                 AikenShape::Fa, AikenShape::Sol, AikenShape::La, AikenShape::Ti}) {
+            for (const bool up : {false, true}) {
+                const auto hollow = aikenNotehead(shape, false, up);
+                const auto breve = aikenBreveNotehead(shape, up);
+                const auto bounds = hollow.boundingRect();
+                QCOMPARE(breve.intersected(hollow), hollow);
+                QVERIFY(breve.boundingRect().width() > bounds.width() + 0.8);
+                QCOMPARE(breve.boundingRect().height(), 1.6);
+                for (const qreal x : {bounds.left() - 0.43, bounds.left() - 0.18,
+                         bounds.right() + 0.18, bounds.right() + 0.43}) {
+                    QVERIFY(breve.contains(QPointF(x, -0.7)));
+                    QVERIFY(breve.contains(QPointF(x, 0.7)));
+                    QVERIFY(!breve.contains(QPointF(x, -1.0)));
+                }
+            }
+        }
+        QCOMPARE(rest(0).boundingRect().height(), 1.0);
+        QVERIFY(rest(0) != rest(1));
+        QVERIFY(rest(0) != rest(2));
+        QVERIFY(rest(0) != rest(4));
+    }
+
     void cClefHasMirroredLobesAndATallReferenceBar()
     {
         const auto glyph = cClef();

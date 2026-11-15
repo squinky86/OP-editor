@@ -196,7 +196,7 @@ In the score view:
 | `↑` `↓` | pitch up / down one step |
 | `Shift+↑↓` / `Ctrl+↑↓` | by a semitone / by an octave |
 | `Alt+↑↓` | move to the part above / below |
-| `1 2 4 8 6 3` | whole, half, quarter, eighth, 16th, 32nd |
+| `0 1 2 4 8 6 3` | breve, whole, half, quarter, eighth, 16th, 32nd |
 | `.` | add a dot |
 | `R` / `P` / `N` | rest / spacer / note |
 | `T` | tie |
@@ -212,6 +212,14 @@ In the score view:
 | `Ctrl+Alt+B` | lyric row reset at the cursor (no line break) |
 | `Ctrl+Enter` | copy this marking to every voice sounding on the beat |
 | `Ctrl+wheel` | zoom |
+
+Breves use duration `0` (two whole notes), including rests and chords. Inspector
+edits the duration, dots, breve scale (`*N/D`), and recitation syllable count
+(`@count`). For example, song 839 uses `b'0@7` for seven syllables at one onset
+and `a'0*1/2@2` for two syllables on a breve scaled to a whole note. The score
+shows hollow Aiken heads with paired side bars; lyric groups stay together in
+the score and alignment grid. Dots apply before scaling, and playback uses the
+resulting duration. See [breve editing](docs/getting-started.md#breves-and-recitation).
 
 **Details ▸ Song ▸ Break threshold** sets `optional_break_threshold_ticks`.
 Enter a positive integer (quarter note = 16 ticks; 4/4 bar = 64). An optional
