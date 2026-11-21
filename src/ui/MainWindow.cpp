@@ -1583,9 +1583,18 @@ void MainWindow::navigateTo(const Finding &finding)
             if (doc.parts.at(i).name == finding.partName)
                 partIndex = i;
         }
+        if (partIndex >= doc.parts.size())
+            return;
+        const auto &measures = doc.parts.at(partIndex).stream.measures();
+        int measure = finding.measure - 1;
+        if (measure >= measures.size())
+            return;
+        while (measure > 0 && measures.at(measure).isContinuation())
+            --measure;
+        const int lastEvent = static_cast<int>(measures.at(measure).events.size()) - 1;
         m_scoreSection->setExpanded(true);
-        m_session.setSelection(Selection { partIndex, finding.measure - 1,
-            std::max(0, finding.eventIndex) });
+        m_session.setSelection(Selection { partIndex, measure,
+            std::min(std::max(0, finding.eventIndex), lastEvent) });
     }
 }
 

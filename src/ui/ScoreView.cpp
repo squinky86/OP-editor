@@ -282,12 +282,28 @@ void ScoreView::relayout()
 
     // Measure widths follow their tick content, so a 4/4 bar of sixteenths gets
     // the room it needs and a whole-note bar does not waste any.
-    QList<MeasureGrid> grids;
-    QList<qreal> measureWidths;
-    for (int m = 0; m < measureCount; ++m) {
-        grids.append(buildGrid(m));
-        const qreal natural = grids.last().total + (grids.last().leftPadding + 0.5) * space;
-        measureWidths.append(grids.last().hasRecitation ? natural : std::min(available, natural));
+    QList<MeasureBox> blocks;
+    for (int m = 0; m < measureCount;) {
+        MeasureBox box;
+        const int bars = doc.sharedBreveBars(m);
+        box.index = m;
+        box.lastIndex = m + bars - 1;
+        box.grid = buildGrid(m);
+        const qreal natural = box.grid.total + (box.grid.leftPadding + 0.5) * space;
+        box.width = box.grid.hasRecitation ? natural : std::min(available, natural);
+        box.expectedTicks = doc.expectedTicksForMeasure(m + 1) * bars;
+        box.actualTicks = box.expectedTicks;
+        for (const Part &part : doc.parts) {
+            if (m < part.stream.measureCount()) {
+                const int actual = part.stream.measures().at(m).playedTicks();
+                if (actual != box.expectedTicks) {
+                    box.ticksMatch = false;
+                    box.actualTicks = actual;
+                }
+            }
+        }
+        blocks.append(box);
+        m += bars;
     }
 
     // Break systems at phrase breaks when asked, otherwise fill the width.
@@ -302,49 +318,39 @@ void ScoreView::relayout()
     }
 
     qreal y = TopMarginSpaces * space;
-    int first = 0;
-    while (first < measureCount) {
+    int nextBlock = 0;
+    while (nextBlock < blocks.size()) {
         SystemBox system;
+        const int firstBlock = nextBlock;
+        const int first = blocks.at(firstBlock).index;
         system.firstMeasure = first;
         system.top = y;
 
         qreal used = 0;
-        int last = first;
-        for (int m = first; m < measureCount; ++m) {
-            const qreal width = measureWidths.at(m);
-            if (m > first && used + width > available)
+        while (nextBlock < blocks.size()) {
+            const MeasureBox &box = blocks.at(nextBlock);
+            if (nextBlock > firstBlock && used + box.width > available)
                 break;
-            used += width;
-            last = m;
-            if (m_phrased && breakAfterMeasure.contains(m))
+            used += box.width;
+            ++nextBlock;
+            if (breakAfterMeasure.contains(box.lastIndex))
                 break;
         }
+        const int last = blocks.at(nextBlock - 1).lastIndex;
         system.lastMeasure = last;
 
         // Stretch the system to the full width unless it is the last one.
         const bool stretch = last + 1 < measureCount;
         const qreal scale = (stretch && used > 0) ? std::max<qreal>(1.0, available / used) : 1.0;
         qreal x = m_leftMargin;
-        for (int m = first; m <= last; ++m) {
-            MeasureBox box;
-            box.index = m;
+        for (int b = firstBlock; b < nextBlock; ++b) {
+            MeasureBox box = blocks.at(b);
             box.x = x;
-            box.width = measureWidths.at(m) * scale;
-            box.grid = grids.at(m);
-            box.expectedTicks = doc.expectedTicksForMeasure(m + 1);
-            box.actualTicks = box.expectedTicks;
-            for (const Part &part : doc.parts) {
-                if (m < part.stream.measureCount()) {
-                    const int actual = part.stream.measures().at(m).playedTicks();
-                    if (actual != box.expectedTicks) {
-                        box.ticksMatch = false;
-                        box.actualTicks = actual;
-                    }
-                }
-            }
+            box.width *= scale;
             x += box.width;
             system.measures.append(box);
-            m_measureToSystem.insert(m, static_cast<int>(m_systems.size()));
+            for (int m = box.index; m <= box.lastIndex; ++m)
+                m_measureToSystem.insert(m, static_cast<int>(m_systems.size()));
         }
 
         // Interleaved lyrics share a block between the first two staves, as in
@@ -446,7 +452,6 @@ void ScoreView::relayout()
         system.height = staffY - y;
         y = staffY + SystemGapSpaces * space;
         m_systems.append(system);
-        first = last + 1;
     }
 
     m_contentHeight = y;
@@ -983,6 +988,24 @@ void ScoreView::paintPhraseRuler(QPainter &painter, const SystemBox &system)
     font.setPointSizeF(space * 0.95);
     painter.setFont(font);
 
+    const auto boundaryX = [&](int measureIndex, qint64 tick) -> std::optional<qreal> {
+        if (measureIndex < system.firstMeasure || measureIndex > system.lastMeasure)
+            return std::nullopt;
+        for (const MeasureBox &box : system.measures) {
+            if (measureIndex < box.index || measureIndex > box.lastIndex)
+                continue;
+            const int barTicks = std::max(1, doc.expectedTicksForMeasure(measureIndex + 1));
+            if (box.index == box.lastIndex)
+                return tick >= barTicks ? box.x + box.width
+                                        : xForTick(box, static_cast<int>(std::max<qint64>(0, tick)));
+            const qreal start = xForTick(box, 0);
+            const qint64 elapsed = qint64(measureIndex - box.index) * barTicks + tick;
+            return start + (box.x + box.width - start)
+                * std::clamp(elapsed / qreal(box.expectedTicks), 0.0, 1.0);
+        }
+        return std::nullopt;
+    };
+
     for (int lane = 0; lane < 4; ++lane) {
         const qreal y = baseY + lane * 1.3 * space;
         const bool hovered = lane == m_hoverLane;
@@ -996,39 +1019,23 @@ void ScoreView::paintPhraseRuler(QPainter &painter, const SystemBox &system)
 
         // Show where a click would land, snapped, before it lands there.
         if (hovered && m_hoverMeasure >= 0) {
-            const auto box = std::find_if(system.measures.begin(), system.measures.end(),
-                [this](const MeasureBox &m) { return m.index == m_hoverMeasure; });
-            if (box != system.measures.end()) {
-                const int measureTicks
-                    = std::max(1, doc.expectedTicksForMeasure(m_hoverMeasure + 1));
-                const qreal x = m_hoverTick >= measureTicks ? box->x + box->width
-                                                            : xForTick(*box, m_hoverTick);
+            if (const auto x = boundaryX(m_hoverMeasure, m_hoverTick)) {
                 QColor ghost = lanes[lane].color;
                 ghost.setAlpha(110);
                 painter.setPen(QPen(ghost, 2.0, Qt::DotLine));
-                painter.drawLine(QPointF(x, y - 0.55 * space), QPointF(x, y + 0.55 * space));
+                painter.drawLine(QPointF(*x, y - 0.55 * space), QPointF(*x, y + 0.55 * space));
             }
         }
 
         if (!lanes[lane].field->present())
             continue;
-        for (const PhraseBreak &brk : **lanes[lane].field) {
-            const int measureIndex = brk.measure - 1;
-            if (measureIndex < system.firstMeasure || measureIndex > system.lastMeasure)
+        for (const PhraseBreak &entry : **lanes[lane].field) {
+            const auto brk = doc.phraseBreakCoordinate(entry);
+            const auto x = boundaryX(brk.measure - 1, qint64(brk.tick) * ticks::PerPhraseTick);
+            if (!x)
                 continue;
-            const auto measureBox = std::find_if(system.measures.begin(), system.measures.end(),
-                [measureIndex](const MeasureBox &m) { return m.index == measureIndex; });
-            if (measureBox == system.measures.end())
-                continue;
-            // A break is written as the tick it falls *after*, so it lands on the
-            // grid position of the note that follows it — or at the barline.
-            const int internal = ticks::fromPhraseTicks(brk.tick);
-            const int expected = std::max(1, doc.expectedTicksForMeasure(brk.measure));
-            const qreal x = internal >= expected
-                ? measureBox->x + measureBox->width
-                : xForTick(*measureBox, internal);
             painter.setPen(QPen(lanes[lane].color, 2.0));
-            painter.drawLine(QPointF(x, y - 0.45 * space), QPointF(x, y + 0.45 * space));
+            painter.drawLine(QPointF(*x, y - 0.45 * space), QPointF(*x, y + 0.45 * space));
         }
     }
 }
@@ -1356,19 +1363,13 @@ void ScoreView::deleteSelection()
 void ScoreView::togglePhraseBreakAtCursor(BreakKind kind)
 {
     const Selection selection = m_session->selection();
-    if (!selection.hasEvent())
+    const Event *event = m_session->selectedEvent();
+    if (!event)
         return;
     const SongDocument &effective = m_session->effectiveDocument();
     const Part &part = effective.parts.at(selection.partIndex);
-    const Measure &measure = part.stream.measures().at(selection.measureIndex);
-
-    // The break fires *after* the selected note, so the tick is the running
-    // total through that note — computed here rather than left to the author.
-    int tick = 0;
-    for (int e = 0; e <= selection.eventIndex && e < measure.events.size(); ++e)
-        tick = ticks::addClamped(tick, measure.events.at(e).playedTicks());
-
-    const PhraseBreak brk { selection.measureIndex + 1, ticks::toPhraseTicks(tick) };
+    const PhraseBreak brk = effective.noteBoundary(part, selection.measureIndex,
+        ticks::addClamped(event->tickInMeasure, event->playedTicks()));
     // Toggling rebuilds the effective document and invalidates part references.
     const QString partName = part.name;
     m_session->togglePhraseBreak(brk, kind);
@@ -1408,8 +1409,7 @@ bool ScoreView::rulerTargetAt(QPointF point, int &lane, int &measureIndex, int &
             // Snap to the nearest note boundary: a break between notes is the
             // only kind the format can express, and the only kind that passes
             // R9.5. The measure's grid already holds every voice's note starts.
-            const int measureTicks = std::max(1,
-                m_session->effectiveDocument().expectedTicksForMeasure(measure.index + 1));
+            const int measureTicks = std::max(1, measure.expectedTicks);
             QList<int> candidates = measure.grid.ticks;
             candidates.append(measureTicks);
             qreal bestDistance = std::numeric_limits<qreal>::max();
@@ -1419,10 +1419,12 @@ bool ScoreView::rulerTargetAt(QPointF point, int &lane, int &measureIndex, int &
                 const qreal distance = std::abs(x - point.x());
                 if (distance < bestDistance) {
                     bestDistance = distance;
-                    tick = candidate;
+                    const bool atEnd = candidate == measureTicks;
+                    measureIndex = atEnd ? measure.lastIndex : measure.index;
+                    tick = atEnd ? m_session->effectiveDocument().expectedTicksForMeasure(measureIndex + 1)
+                                 : candidate;
                 }
             }
-            measureIndex = measure.index;
             return true;
         }
         return true;  // in a lane but past the last measure
@@ -1497,16 +1499,11 @@ void ScoreView::mouseMoveEvent(QMouseEvent *event)
 void ScoreView::applyMarkingToAllVoices()
 {
     const Selection selection = m_session->selection();
-    if (!selection.hasEvent())
+    const Event *selected = m_session->selectedEvent();
+    if (!selected)
         return;
-    const SongDocument &effective = m_session->effectiveDocument();
-    const Part &sourcePart = effective.parts.at(selection.partIndex);
-    const Measure &measure = sourcePart.stream.measures().at(selection.measureIndex);
-    const Event &source = measure.events.at(selection.eventIndex);
-
-    int targetTick = 0;
-    for (int e = 0; e < selection.eventIndex; ++e)
-        targetTick = ticks::addClamped(targetTick, measure.events.at(e).playedTicks());
+    const Event &source = *selected;
+    const int targetTick = source.tickInMeasure;
 
     // Dynamics and articulation markings are required on every sounding voice;
     // this is that rule as a single command.

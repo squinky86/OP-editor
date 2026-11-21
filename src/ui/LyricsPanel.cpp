@@ -846,17 +846,17 @@ LyricsPanel::BreakCell LyricsPanel::breakCellFor(
     } else if (!position.isRest && measureIndex < part.stream.measureCount()) {
         boundaryTick = part.stream.measures().at(measureIndex).playedTicks();
     }
-    cell.boundary = PhraseBreak { measureIndex + 1, ticks::toPhraseTicks(boundaryTick) };
+    const SongDocument &doc = m_session->effectiveDocument();
+    cell.boundary = doc.noteBoundary(part, measureIndex, boundaryTick);
     // 64ths are the format's resolution; a boundary inside a tuplet may not
     // land on one, and rounding it would move the break somewhere else.
-    cell.representable = ticks::fromPhraseTicks(cell.boundary.tick) == boundaryTick;
+    cell.representable = boundaryTick % ticks::PerPhraseTick == 0;
 
     const PhraseBreak slotStart {
         measureIndex + 1, ticks::toPhraseTicks(position.tickInMeasure)
     };
-    const SongDocument &doc = m_session->effectiveDocument();
     for (const PhraseBreak &brk : doc.allPhraseBreaks()) {
-        if (brk == cell.boundary) {
+        if (doc.phraseBreakCoordinate(brk) == cell.boundary) {
             cell.existing = brk;
             cell.onBoundary = true;
             break;
@@ -931,12 +931,13 @@ void LyricsPanel::fillBreakRow(const QList<GridColumn> &columns, const Part &par
                                  .arg(position.isRest ? tr("rest") : tr("syllable"),
                                      cell.boundary.toString()));
         }
-        const auto resets = m_session->effectiveDocument().nonBreakingFormatResets.valueOr({});
+        const auto &doc = m_session->effectiveDocument();
+        const auto resets = doc.nonBreakingFormatResets.valueOr({});
         QStringList resetLabels;
         for (const PhraseBreak &reset : resets) {
-            if (reset.measure == cell.boundary.measure
-                && reset.tick > ticks::toPhraseTicks(position.tickInMeasure)
-                && reset.tick <= cell.boundary.tick)
+            const auto at = doc.phraseBreakCoordinate(reset);
+            const PhraseBreak start {position.measureIndex + 1, ticks::toPhraseTicks(position.tickInMeasure)};
+            if (start < at && !(cell.boundary < at))
                 resetLabels.append(reset.toString());
         }
         if (!resetLabels.isEmpty()) {

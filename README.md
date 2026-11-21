@@ -219,7 +219,12 @@ edits the duration, dots, breve scale (`*N/D`), and recitation syllable count
 and `a'0*1/2@2` for two syllables on a breve scaled to a whole note. The score
 shows hollow Aiken heads with paired side bars; lyric groups stay together in
 the score and alignment grid. Dots apply before scaling, and playback uses the
-resulting duration. See [breve editing](docs/getting-started.md#breves-and-recitation).
+resulting duration.
+
+To hold a breve across whole bars, enter it alone on the downbeat and put
+`=` alone in each covered bar in every part. In song 894, `g'0@12 | = | fis'2 g'2`
+holds twelve syllables on one note through bars 1 and 2. The cadence starts in
+bar 3. See [breve editing](docs/getting-started.md#breves-and-recitation).
 
 **Details ▸ Song ▸ Break threshold** sets `optional_break_threshold_ticks`.
 Enter a positive integer (quarter note = 16 ticks; 4/4 bar = 64). An optional

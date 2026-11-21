@@ -43,6 +43,10 @@ bool checkReemitPart(const Part &part, QStringList &problems)
         return false;
     }
     for (qsizetype m = 0; m < reparsed.measureCount(); ++m) {
+        if (part.stream.measures().at(m).markerText != reparsed.measures().at(m).markerText) {
+            problems.append(QStringLiteral("%1 m%2: continuation marker changed").arg(part.name).arg(m + 1));
+            return false;
+        }
         const QList<Event> &before = part.stream.measures().at(m).events;
         const QList<Event> &after = reparsed.measures().at(m).events;
         if (before.size() != after.size()) {

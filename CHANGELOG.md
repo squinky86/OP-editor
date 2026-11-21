@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Supported whole-bar breve continuations (`=`) in songs 839 and 894. The score
+  keeps each hold on one system, playback sustains one attack, and phrase
+  breaks use the numbered bar where the breve ends.
 - Added breve (`0`) support, including song 839: exact duration scaling, recitation
   syllable counts, grouped lyric editing, Aiken breve heads and rests, Inspector
   controls and the **0** shortcut, playback timing, and upstream validation rules.

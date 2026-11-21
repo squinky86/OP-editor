@@ -52,6 +52,7 @@ struct MeasureGrid {
 /// One measure in one system.
 struct MeasureBox {
     int index = 0;
+    int lastIndex = 0; ///< inclusive, includes any whole bars covered by this breve
     qreal x = 0;
     qreal width = 0;
     bool ticksMatch = true;

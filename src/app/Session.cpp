@@ -655,9 +655,12 @@ const Field<QList<PhraseBreak>> &fieldFor(const SongDocument &doc, BreakKind kin
 std::optional<BreakKind> Session::phraseBreakAt(PhraseBreak position) const
 {
     const SongDocument &doc = effectiveDocument();
+    position = doc.phraseBreakCoordinate(position);
     for (const BreakKind kind : AllBreakKinds) {
         const Field<QList<PhraseBreak>> &field = fieldFor(doc, kind);
-        if (field.present() && field->contains(position))
+        if (field.present() && std::any_of(field->begin(), field->end(), [&](PhraseBreak entry) {
+                return doc.phraseBreakCoordinate(entry) == position;
+            }))
             return kind;
     }
     return std::nullopt;
@@ -681,18 +684,21 @@ void Session::setPhraseBreak(PhraseBreak position, std::optional<BreakKind> kind
     // overlay's own empty one, and only the lane that actually changes is
     // written. Touching the optional lane must not freeze the required one.
     const SongDocument &effective = effectiveDocument();
+    position = effective.phraseBreakCoordinate(position);
     mutate(description, [position, kind, &effective](SongDocument &doc) {
         for (const BreakKind lane : AllBreakKinds) {
             QList<PhraseBreak> breaks = fieldFor(effective, lane).valueOr({});
             const bool wanted = kind && *kind == lane;
-            const int removed = breaks.removeAll(position);
+            const auto removed = breaks.removeIf([&](PhraseBreak entry) {
+                return effective.phraseBreakCoordinate(entry) == position;
+            });
             if (removed == 0 && !wanted)
                 continue;
             if (wanted)
                 breaks.append(position);
             std::sort(breaks.begin(), breaks.end());
             Field<QList<PhraseBreak>> &field = fieldFor(doc, lane);
-            if (breaks.isEmpty())
+            if (breaks.isEmpty() && !doc.isOverlay)
                 field.clear();
             else
                 field.set(breaks);

@@ -74,6 +74,13 @@ struct TimeSigChange {
     [[nodiscard]] bool operator==(const TimeSigChange &) const = default;
 };
 
+/// An onset bar and its explicitly marked continuation bars in one part.
+struct BreveSpan {
+    int bars = 1;
+    int errorMeasure = 0; ///< 1-based authored bar, zero when valid
+    QString error;
+};
+
 /// A `"M:T"` phrase-break entry. `tick` counts 64ths, as the format does.
 struct PhraseBreak {
     int measure = 1;
@@ -89,6 +96,17 @@ struct PhraseBreak {
 };
 
 enum class BreakKind { Required, Optional, NonBreaking, FormatReset };
+
+/// Legacy break lanes ignore malformed entries until the effective notation uses "=".
+struct PhraseBreakField : Field<QList<PhraseBreak>> {
+    QString parseError;
+    void markClean()
+    {
+        if (dirty())
+            parseError.clear();
+        Field<QList<PhraseBreak>>::markClean();
+    }
+};
 
 /// Engraving decisions and their diagnostics, in phrase ticks (quarter = 16).
 struct PhraseBreakLayout {
@@ -159,10 +177,10 @@ public:
     Field<QString> commentary;
     Field<bool> convergeVerses;
     Field<bool> interleaveVerseLyrics; ///< absent = voice-first score lyric rows
-    Field<QList<PhraseBreak>> phraseBreaks;
-    Field<QList<PhraseBreak>> optionalPhraseBreaks;
-    Field<QList<PhraseBreak>> nonBreakingPhraseBreaks;
-    Field<QList<PhraseBreak>> nonBreakingFormatResets; ///< printed row reassignment, no line break
+    PhraseBreakField phraseBreaks;
+    PhraseBreakField optionalPhraseBreaks;
+    PhraseBreakField nonBreakingPhraseBreaks;
+    PhraseBreakField nonBreakingFormatResets; ///< printed row reassignment, no line break
     Field<int> optionalBreakThresholdTicks; ///< phrase ticks (quarter = 16); absent = automatic
     Field<QList<TimeSigChange>> timeSigChanges;
 
@@ -191,6 +209,14 @@ public:
     [[nodiscard]] std::pair<int, int> timeSigForMeasure(int measureNumber) const;
     [[nodiscard]] int expectedTicksForMeasure(int measureNumber) const;
     [[nodiscard]] int measureCount() const;
+    [[nodiscard]] BreveSpan breveSpan(const Part &part, int measureIndex) const;
+    /// Number of bars that can be displayed and timed as one sustained event in every part.
+    [[nodiscard]] int sharedBreveBars(int measureIndex) const;
+    /// Map a note boundary to its authored bar, including the release of a spanning breve.
+    [[nodiscard]] PhraseBreak noteBoundary(const Part &part, int measureIndex, int tickInMeasure) const;
+    [[nodiscard]] bool hasBreveContinuations() const;
+    /// In songs with continuations the seeder names a barline by the bar that ends there.
+    [[nodiscard]] PhraseBreak phraseBreakCoordinate(PhraseBreak position) const;
     [[nodiscard]] QList<PhraseBreak> allPhraseBreaks() const;
     [[nodiscard]] PhraseBreakLayout phraseBreakLayout() const;
     /// Required breaks plus optional candidates that reach the line threshold.

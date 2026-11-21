@@ -868,9 +868,14 @@ void InspectorPanel::refresh()
             lines.append(tr("breve      ×%1/%2, %3 syllable(s)")
                 .arg(event->duration.scaleNumerator).arg(event->duration.scaleDenominator)
                 .arg(event->lyricSyllableCount));
-        lines.append(tr("measure    %1, tick %2")
-                         .arg(selection.measureIndex + 1)
-                         .arg(ticks::toPhraseTicks(event->tickInMeasure)));
+        const auto span = doc.breveSpan(part, selection.measureIndex);
+        if (span.bars > 1 && !span.errorMeasure)
+            lines.append(tr("measures   %1–%2").arg(selection.measureIndex + 1)
+                             .arg(selection.measureIndex + span.bars));
+        else
+            lines.append(tr("measure    %1, tick %2")
+                             .arg(selection.measureIndex + 1)
+                             .arg(ticks::toPhraseTicks(event->tickInMeasure)));
         lines.append(event->slotIndex >= 0 ? tr("lyric slot %1").arg(event->slotIndex)
                                            : tr("lyric slot (none — melisma or rest)"));
         m_noteInfo->setText(lines.join(u'\n'));

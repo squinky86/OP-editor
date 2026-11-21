@@ -119,8 +119,23 @@ private Q_SLOTS:
                 QVERIFY(box.stem.isNull());
         }
         QCOMPARE(countBySeverity(session.findings(), Severity::Error), 0);
+        QTest::keyClick(&score, Qt::Key_Right);
+        QCOMPARE(session.selection().measureIndex, 2);
+        QTest::keyClick(&score, Qt::Key_Left);
+        QCOMPARE(session.selection().measureIndex, 0);
+        QTest::keyClick(&score, Qt::Key_B, Qt::ControlModifier);
+        QVERIFY(session.phraseBreakAt({2, 64}) == BreakKind::Required);
+        QVERIFY(session.phraseBreakAt({3, 0}) == BreakKind::Required);
+        QCOMPARE(countBySeverity(session.findings(), Severity::Error), 0);
+        const auto system = score.systems().first();
+        QCOMPARE(system.lastMeasure, 1);
+        const auto &hold = system.measures.first();
+        QTest::mouseClick(score.viewport(), Qt::LeftButton, Qt::NoModifier,
+            QPoint(qRound(hold.x + 0.75 * hold.width), qRound(system.rulerTop)));
+        QVERIFY(!session.phraseBreakAt({2, 64}));
+        QCOMPARE(session.currentBytes(), original);
         QTest::keyClick(&score, Qt::Key_Up);
-        QVERIFY(session.currentBytes().contains("c''0@7"));
+        QVERIFY(session.currentBytes().contains("c''0@7 | = | b'2 a'2"));
         QCOMPARE(session.selectedEvent()->lyricSyllableCount, 7);
         session.undoStack()->undo();
         QCOMPARE(session.currentBytes(), original);
@@ -131,7 +146,7 @@ private Q_SLOTS:
         session.undoStack()->undo();
         QTest::keyClick(&score, Qt::Key_0);
         QCOMPARE(session.currentBytes(), original);
-        session.setSelection({soprano, 6, 0});
+        session.setSelection({soprano, 12, 0});
         QCOMPARE(denominator->value(), 2);
         QCOMPARE(count->value(), 2);
         denominator->setValue(4);
@@ -153,6 +168,8 @@ private Q_SLOTS:
         auto *grid = lyrics.findChild<QTableWidget *>();
         QVERIFY(grid);
         QCOMPARE(grid->columnCount(), 15);
+        QCOMPARE(grid->item(0, 0)->data(Qt::UserRole).toInt(), 2);
+        QCOMPARE(grid->item(0, 0)->data(Qt::UserRole + 1).toInt(), 64);
         QCOMPARE(grid->item(2, 0)->text(), QStringLiteral("For all the saints who from their"));
         grid->item(2, 0)->setText("For all Thy saints who from their");
         QVERIFY(session.currentBytes().contains("For all Thy saints who from their la -- bors rest,"));
@@ -166,7 +183,7 @@ private Q_SLOTS:
         QVERIFY(!status.isEmpty());
 
         session.setCurrentLanguage("es");
-        session.setSelection({soprano, 6, 0});
+        session.setSelection({soprano, 12, 0});
         numerator->setValue(2);
         QVERIFY(session.currentBytes().contains("a'0*2/2@2"));
         QVERIFY(!session.currentBytes().contains("[parts.Alto]"));
@@ -196,8 +213,13 @@ private Q_SLOTS:
             QVERIFY(!shot.isNull());
             QVERIFY(!score->eventBoxes().isEmpty());
             for (const auto &system : score->systems()) {
-                for (const auto &measure : system.measures)
+                for (const auto &measure : system.measures) {
                     QVERIFY(measure.ticksMatch);
+                    if (measure.index < 12 && measure.index % 4 == 0)
+                        QCOMPARE(measure.lastIndex, measure.index + 1);
+                    else
+                        QCOMPARE(measure.lastIndex, measure.index);
+                }
             }
             if (!review.isEmpty())
                 QVERIFY(shot.save(QDir(review).filePath(QStringLiteral("839-%1.png").arg(size.width()))));

@@ -13,9 +13,11 @@
 
 #include <QChar>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <optional>
@@ -76,7 +78,8 @@ inline constexpr std::array<int, 7> TimeSignatureDenominators { 1, 2, 4, 8, 16, 
         : denominator == 32           ? ThirtySecond
         : denominator == 64           ? SixtyFourth
                                       : Quarter;
-    return unit * numerator;
+    return static_cast<int>(std::clamp<qint64>(qint64(unit) * numerator, 0,
+        std::numeric_limits<int>::max()));
 }
 } // namespace ticks
 
@@ -209,7 +212,10 @@ struct TokenIssue {
 /// One measure of events, plus the line layout it was written with.
 struct Measure {
     QList<Event> events;
+    /// A standalone "=" or verbatim malformed marker bar, retained for source repair.
+    QString markerText;
 
+    [[nodiscard]] bool isContinuation() const { return markerText == QLatin1String("="); }
     [[nodiscard]] int notatedTicks() const;
     [[nodiscard]] int playedTicks() const;
 };
@@ -225,6 +231,8 @@ public:
     [[nodiscard]] const QList<Measure> &measures() const noexcept { return m_measures; }
     [[nodiscard]] QList<Measure> &measures() noexcept { return m_measures; }
     [[nodiscard]] qsizetype measureCount() const noexcept { return m_measures.size(); }
+    /// Authored 1-based numbers of standalone "=" bars.
+    [[nodiscard]] const QSet<int> &continuationBars() const noexcept { return m_continuationBars; }
 
     /// Measure counts of each source line, e.g. {4, 4, 4, 5}.
     [[nodiscard]] const QList<int> &lineLayout() const noexcept { return m_lineLayout; }
@@ -241,6 +249,7 @@ public:
 
 private:
     QList<Measure> m_measures;
+    QSet<int> m_continuationBars;
     QList<int> m_lineLayout;
 };
 

@@ -106,6 +106,20 @@ the Aiken shape with paired breve side bars, including on scaled breves.
 Playback holds one note for the scaled duration; the count changes lyric
 consumption, not note timing.
 
+For a whole-bar hold, enter the breve as the only onset in its bar in **Source**.
+Write `=` alone in each bar it covers after that, in every part. Song 894 opens
+with `g'0@12 | = | fis'2 g'2` in 4/4. The twelve syllables share one attack
+across bars 1 and 2, and the first half note starts bar 3. The score hides the
+interior barline and keeps the entire hold on one system. Inspector shows the
+range when you select the breve.
+
+A pitched note or chord can span bars in meters with denominator 1, 2, 4, 8
+or 16. Its duration, including dots and scale, must fill the marked bars
+exactly. The meter may change on the onset or after the release. In the
+example, `2:64` and `3:0` both mark the release, while `1:64` and `2:0`
+fall inside the note.
+The break shortcut, score ruler and lyric grid use the authored bar numbers.
+
 The alignment grid puts a recitation in one cell. Edit its text while retaining
 the syllable count and any internal ` -- ` separators. To change the count,
 edit the verse text and Inspector's **Syllables** value together. Shared text

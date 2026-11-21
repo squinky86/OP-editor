@@ -43,6 +43,7 @@ struct PlaybackOptions {
 struct PlaybackPlan {
     QList<PlaybackNote> notes;      ///< sorted by start time
     double totalSeconds = 0.0;
+    int totalTicks = 0;
     QList<double> measureStartSeconds;
     QList<int> measureStartTicks;
 

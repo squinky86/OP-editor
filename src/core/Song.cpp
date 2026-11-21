@@ -226,16 +226,6 @@ qsizetype tableAnchor(const SongDocument &doc, const QStringList &path, bool arr
     return doc.originalBytes.size();
 }
 
-QList<PhraseBreak> parseBreaks(const QStringList &entries)
-{
-    QList<PhraseBreak> out;
-    for (const QString &entry : entries) {
-        if (const auto parsed = PhraseBreak::fromString(entry))
-            out.append(*parsed);
-    }
-    return out;
-}
-
 QStringList breaksToStrings(const QList<PhraseBreak> &breaks)
 {
     QStringList out;
@@ -279,10 +269,25 @@ void bindStringList(Field<QStringList> &field, const toml::KeyValue *pair)
         field.bind(pair->value.toStringList(), pair->value.span);
 }
 
-void bindBreaks(Field<QList<PhraseBreak>> &field, const toml::KeyValue *pair)
+void bindBreaks(PhraseBreakField &field, const toml::KeyValue *pair)
 {
-    if (pair && pair->value.kind == toml::ValueKind::Array)
-        field.bind(parseBreaks(pair->value.toStringList()), pair->value.span);
+    if (!pair)
+        return;
+    if (pair->value.kind != toml::ValueKind::Array) {
+        field.parseError = QStringLiteral("expected an array of M:T strings");
+        field.bind({}, pair->value.span);
+        return;
+    }
+    QList<PhraseBreak> parsed;
+    for (const auto &value : pair->value.items) {
+        if (value.kind != toml::ValueKind::String)
+            field.parseError = QStringLiteral("expected an M:T string");
+        else if (auto brk = PhraseBreak::fromString(value.string))
+            parsed.append(*brk);
+        else
+            field.parseError = QStringLiteral("invalid coordinate \"%1\"").arg(value.string);
+    }
+    field.bind(parsed, pair->value.span);
 }
 
 void bindIntList(Field<QList<int>> &field, const toml::KeyValue *pair)
@@ -433,6 +438,91 @@ int SongDocument::measureCount() const
     return count;
 }
 
+BreveSpan SongDocument::breveSpan(const Part &part, int measureIndex) const
+{
+    const auto &measures = part.stream.measures();
+    const Measure &start = measures.at(measureIndex);
+    const int bar = measureIndex + 1;
+    if (start.isContinuation())
+        return {1, bar, QStringLiteral("orphan continuation (=) requires a preceding pitched breve")};
+
+    int bars = 1;
+    while (measureIndex + bars < measures.size() && measures.at(measureIndex + bars).isContinuation())
+        ++bars;
+    if (bars == 1)
+        return {};
+
+    if (start.events.size() != 1)
+        return {bars, bar, QStringLiteral("a spanning breve must be the only onset in its starting bar")};
+    const Event &event = start.events.first();
+    // Pitch normalizes the letter to uppercase. The importer checks each
+    // written pitch starts with a lowercase a–g, including every chord member.
+    const QString token = event.text();
+    const QStringList pitches = event.kind == EventKind::Chord
+        ? token.section(u'>', 0, 0).mid(1).simplified().split(u' ', Qt::SkipEmptyParts)
+        : QStringList{token};
+    if (event.duration.base != 0 || !event.isSounding() || event.pitches.isEmpty()
+        || !std::all_of(pitches.cbegin(), pitches.cend(), [](const QString &p) {
+            return !p.isEmpty() && p.front() >= u'a' && p.front() <= u'g';
+        }))
+        return {bars, bar, QStringLiteral("a continuation (=) requires a pitched breve or breve chord")};
+    if (event.tuplet)
+        return {bars, bar, QStringLiteral("a spanning breve cannot belong to an explicit tuplet")};
+
+    const auto meter = timeSigForMeasure(bar);
+    if (meter.second > 16 || !ticks::isSupportedTimeSignatureDenominator(meter.second))
+        return {bars, bar, QStringLiteral("a spanning breve requires a meter denominator of 1, 2, 4, 8 or 16")};
+    const int barTicks = ticks::forTimeSignature(meter.first, meter.second);
+    if (barTicks <= 0 || qint64(bars) * barTicks != event.playedTicks())
+        return {bars, bar, QStringLiteral("the breve and its %1 continuation bar(s) must fill %2 whole bars exactly")
+                               .arg(bars - 1).arg(bars)};
+    for (int m = bar + 1; m < bar + bars; ++m) {
+        if (timeSigForMeasure(m) != meter || (timeSigChanges.present()
+            && std::any_of(timeSigChanges->begin(), timeSigChanges->end(),
+                [m](const TimeSigChange &change) { return change.measure == m; })))
+            return {bars, m, QStringLiteral("a meter change cannot start or take effect on a continuation (=)")};
+    }
+    return {bars, 0, {}};
+}
+
+int SongDocument::sharedBreveBars(int measureIndex) const
+{
+    int bars = 0;
+    for (const Part &item : parts) {
+        if (measureIndex >= item.stream.measureCount())
+            return 1;
+        const BreveSpan span = breveSpan(item, measureIndex);
+        if (span.bars == 1 || span.errorMeasure || (bars && bars != span.bars))
+            return 1;
+        bars = span.bars;
+    }
+    return std::max(1, bars);
+}
+
+PhraseBreak SongDocument::noteBoundary(const Part &item, int measureIndex, int tickInMeasure) const
+{
+    const BreveSpan span = breveSpan(item, measureIndex);
+    if (span.bars > 1 && !span.errorMeasure
+        && tickInMeasure == item.stream.measures().at(measureIndex).playedTicks())
+        return {measureIndex + span.bars, ticks::toPhraseTicks(expectedTicksForMeasure(measureIndex + 1))};
+    return {measureIndex + 1, ticks::toPhraseTicks(tickInMeasure)};
+}
+
+bool SongDocument::hasBreveContinuations() const
+{
+    return std::any_of(parts.cbegin(), parts.cend(), [](const Part &item) {
+        return !item.stream.continuationBars().isEmpty();
+    });
+}
+
+PhraseBreak SongDocument::phraseBreakCoordinate(PhraseBreak position) const
+{
+    if (position.tick == 0 && position.measure > 1 && position.measure <= measureCount()
+        && hasBreveContinuations())
+        return {position.measure - 1, ticks::toPhraseTicks(expectedTicksForMeasure(position.measure - 1))};
+    return position;
+}
+
 QList<PhraseBreak> SongDocument::allPhraseBreaks() const
 {
     QList<PhraseBreak> out = phraseBreaks.valueOr({});
@@ -469,6 +559,8 @@ PhraseBreakLayout SongDocument::phraseBreakLayout() const
     }
     const qint64 offset = leading.value_or(0);
     auto required = phraseBreaks.valueOr({});
+    for (auto &brk : required)
+        brk = phraseBreakCoordinate(brk);
     std::sort(required.begin(), required.end());
     qint64 capacity = starts.size() < 2 ? 256 : starts.at(std::min<qsizetype>(4, starts.size() - 1));
     if (!required.isEmpty()) {
@@ -493,7 +585,8 @@ PhraseBreakLayout SongDocument::phraseBreakLayout() const
         capacity = *optionalBreakThresholdTicks;
     result.thresholdTicks = capacity;
     auto candidates = required;
-    candidates.append(optionalPhraseBreaks.valueOr({}));
+    for (const auto &brk : optionalPhraseBreaks.valueOr({}))
+        candidates.append(phraseBreakCoordinate(brk));
     std::sort(candidates.begin(), candidates.end());
     candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
     qint64 lastTaken = offset;
@@ -1501,14 +1594,17 @@ SongDocument mergeOverlay(const SongDocument &base, const SongDocument &overlay)
     inheritBool(merged.interleaveVerseLyrics, base.interleaveVerseLyrics);
     if (!merged.copyrights.present() && base.copyrights.present())
         merged.copyrights.bind(*base.copyrights, {});
-    if (!merged.phraseBreaks.present() && base.phraseBreaks.present())
-        merged.phraseBreaks.bind(*base.phraseBreaks, {});
-    if (!merged.optionalPhraseBreaks.present() && base.optionalPhraseBreaks.present())
-        merged.optionalPhraseBreaks.bind(*base.optionalPhraseBreaks, {});
-    if (!merged.nonBreakingPhraseBreaks.present() && base.nonBreakingPhraseBreaks.present())
-        merged.nonBreakingPhraseBreaks.bind(*base.nonBreakingPhraseBreaks, {});
-    if (!merged.nonBreakingFormatResets.present() && base.nonBreakingFormatResets.present())
-        merged.nonBreakingFormatResets.bind(*base.nonBreakingFormatResets, {});
+    const auto inheritBreaks = [](PhraseBreakField &target, const PhraseBreakField &from) {
+        if (!target.present()) {
+            target.parseError = from.dirty() ? QString() : from.parseError;
+            if (from.present())
+                target.bind(*from, {});
+        }
+    };
+    inheritBreaks(merged.phraseBreaks, base.phraseBreaks);
+    inheritBreaks(merged.optionalPhraseBreaks, base.optionalPhraseBreaks);
+    inheritBreaks(merged.nonBreakingPhraseBreaks, base.nonBreakingPhraseBreaks);
+    inheritBreaks(merged.nonBreakingFormatResets, base.nonBreakingFormatResets);
     if (!merged.timeSigChanges.present() && base.timeSigChanges.present())
         merged.timeSigChanges.bind(*base.timeSigChanges, {});
 

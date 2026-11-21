@@ -356,8 +356,22 @@ QList<Finding> validate(
     // Breve recitations are independent onsets with exact durations. Check the
     // structured model as well as parse diagnostics so Inspector edits are
     // validated immediately, before a save/reload.
-    QList<PhraseBreak> recitationBoundaries = doc.allPhraseBreaks();
-    recitationBoundaries.append(doc.nonBreakingFormatResets.valueOr({}));
+    struct BreakEntry {
+        PhraseBreak brk;
+        QString field;
+    };
+    QList<BreakEntry> entries;
+    const bool checkBreakSyntax = doc.hasBreveContinuations();
+    const auto collect = [&](const PhraseBreakField &field, const QString &name) {
+        if (checkBreakSyntax && !field.dirty() && !field.parseError.isEmpty())
+            add(Severity::Error, QStringLiteral("E-TICK-GRID"), name + u' ' + field.parseError);
+        for (const PhraseBreak &brk : field.valueOr({}))
+            entries.append({brk, name});
+    };
+    collect(doc.phraseBreaks, QStringLiteral("phrase_breaks"));
+    collect(doc.optionalPhraseBreaks, QStringLiteral("optional_phrase_breaks"));
+    collect(doc.nonBreakingPhraseBreaks, QStringLiteral("non_breaking_phrase_breaks"));
+    collect(doc.nonBreakingFormatResets, QStringLiteral("non_breaking_format_resets"));
     for (const Part &part : doc.parts) {
         bool tied = false, slur = false, dashed = false, beam = false;
         qint64 total = 0;
@@ -385,11 +399,14 @@ QList<Finding> validate(
                     if (tied || slur || dashed || beam || event.tie || event.slurStart || event.slurEnd
                         || event.dashedSlurStart || event.dashedSlurEnd || event.beamStart || event.beamEnd)
                         fail(QStringLiteral("a recitation must be an independent onset, without ties, slurs, or beams"));
-                    for (const PhraseBreak &boundary : recitationBoundaries) {
-                        const qint64 at = qint64(boundary.tick) * ticks::PerPhraseTick;
-                        if (boundary.measure == event.measureIndex + 1
-                            && at > tick && at < tick + event.playedTicks())
-                            fail(QStringLiteral("a phrase break or format reset cannot fall inside a recitation"));
+                    if (!part.stream.continuationBars().contains(event.measureIndex + 2)) {
+                        for (const auto &[boundary, field] : entries) {
+                            const qint64 at = qint64(boundary.tick) * ticks::PerPhraseTick;
+                            if (boundary.measure == event.measureIndex + 1
+                                && at > tick && at < tick + event.playedTicks())
+                                fail(QStringLiteral("%1 coordinate %2 falls inside a recitation")
+                                         .arg(field, boundary.toString()));
+                        }
                     }
                 }
                 tied = event.tie && event.isSounding();
@@ -411,12 +428,34 @@ QList<Finding> validate(
     for (const Part &part : doc.parts) {
         measureCounts.insert(part.name, static_cast<int>(part.stream.measureCount()));
         const QList<Measure> &measures = part.stream.measures();
-        for (int m = 0; m < measures.size(); ++m) {
-            const int measureNumber = m + 1;
+        int lastBar = 0;
+        for (int measureNumber = 1; measureNumber <= measures.size(); measureNumber = lastBar + 1) {
+            const BreveSpan span = doc.breveSpan(part, measureNumber - 1);
+            lastBar = measureNumber + span.bars - 1;
+            if (span.errorMeasure) {
+                add(Severity::Error, QStringLiteral("E-BREVE"), span.error,
+                    part.name, span.errorMeasure);
+                continue;
+            }
             const auto [num, den] = doc.timeSigForMeasure(measureNumber);
             const int expected = ticks::forTimeSignature(num, den);
-            const int actual = measures.at(m).playedTicks();
+            if (span.bars > 1) {
+                const PhraseBreak start {measureNumber, 0};
+                const PhraseBreak end {lastBar, ticks::toPhraseTicks(expected)};
+                for (const auto &[brk, field] : entries) {
+                    if (brk.tick >= 0 && brk.tick <= end.tick && start < brk && brk < end)
+                        add(Severity::Error, QStringLiteral("E-BREVE"),
+                            QStringLiteral("%1 coordinate %2 falls inside the breve spanning bars %3–%4")
+                                .arg(field, brk.toString()).arg(measureNumber).arg(lastBar),
+                            part.name, brk.measure);
+                }
+                continue;
+            }
+            const Measure &measure = measures.at(measureNumber - 1);
+            const int actual = measure.playedTicks();
             if (actual != expected) {
+                const bool missingMarker = actual > expected && measure.events.size() == 1
+                    && measure.events.first().duration.base == 0 && measure.events.first().isSounding();
                 add(Severity::Error, QStringLiteral("E-MEASURE"),
                     QStringLiteral("Measure duration mismatch in \"%1\" part \"%2\" measure %3: "
                                    "expected %4/%5 (%6 ticks), got %7 ticks")
@@ -425,11 +464,22 @@ QList<Finding> validate(
                         .arg(num)
                         .arg(den)
                         .arg(expected)
-                        .arg(actual),
+                        .arg(actual) + (missingMarker
+                            ? QStringLiteral(". A spanning breve needs an explicit = in every covered bar.")
+                            : QString()),
                     part.name, measureNumber, -1, {}, -1,
                     actual < expected ? QStringLiteral("fill the remainder with a rest")
                                       : QString());
             }
+        }
+        const auto &firstCovered = doc.parts.first().stream.continuationBars();
+        const auto &covered = part.stream.continuationBars();
+        if (covered != firstCovered) {
+            const auto differences = (covered - firstCovered) | (firstCovered - covered);
+            const int bar = *std::min_element(differences.begin(), differences.end());
+            add(Severity::Error, QStringLiteral("E-BREVE"),
+                QStringLiteral("continuation (=) bars must agree with part \"%1\"")
+                    .arg(doc.parts.first().name), part.name, bar);
         }
     }
     if (!measureCounts.isEmpty()) {
@@ -852,23 +902,6 @@ QList<Finding> validate(
 
     {
         const int measureTotal = doc.measureCount();
-        struct BreakEntry {
-            PhraseBreak brk;
-            QString field;
-        };
-        QList<BreakEntry> entries;
-        const auto collect = [&entries](const Field<QList<PhraseBreak>> &field,
-                                 const QString &name) {
-            if (!field.present())
-                return;
-            for (const PhraseBreak &brk : *field)
-                entries.append({ brk, name });
-        };
-        collect(doc.phraseBreaks, QStringLiteral("phrase_breaks"));
-        collect(doc.optionalPhraseBreaks, QStringLiteral("optional_phrase_breaks"));
-        collect(doc.nonBreakingPhraseBreaks, QStringLiteral("non_breaking_phrase_breaks"));
-        collect(doc.nonBreakingFormatResets, QStringLiteral("non_breaking_format_resets"));
-
         for (const BreakEntry &entry : entries) {
             const int measureNumber = entry.brk.measure;
             if (measureNumber < 1 || measureNumber > measureTotal) {
@@ -905,7 +938,7 @@ QList<Finding> validate(
                 if (measureNumber > part->stream.measureCount())
                     continue;
                 const Measure &measure = part->stream.measures().at(measureNumber - 1);
-                bool boundary = internal == 0;
+                bool boundary = internal == 0 || (measure.isContinuation() && internal == measureTicks);
                 int tick = 0;
                 for (const Event &event : measure.events) {
                     tick = ticks::addClamped(tick, event.playedTicks());

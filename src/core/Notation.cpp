@@ -660,6 +660,15 @@ NoteStream NoteStream::parse(const QString &notes, QList<TokenIssue> *issues)
             continue;
 
         Measure measure;
+        if (text.contains(u'=')) {
+            measure.markerText = text;
+            if (!measure.isContinuation())
+                addIssue(TokenIssue::Code::InvalidBreve, measureIndex, -1, text,
+                    QStringLiteral("a continuation marker (=) must occupy its own bar"));
+            stream.m_measures.append(measure);
+            ++measureIndex;
+            continue;
+        }
         std::optional<Tuplet> activeTuplet;
         bool tupletStartPending = false;
         qsizetype pos = 0;
@@ -736,8 +745,7 @@ NoteStream NoteStream::parse(const QString &notes, QList<TokenIssue> *issues)
                 bool unknown = false;
                 event.duration = parseDurationText(clean, missing, unknown);
                 event.kind = EventKind::Chord;
-                for (const QString &piece :
-                    pitchText.split(u' ', Qt::SkipEmptyParts))
+                for (const QString &piece : pitchText.simplified().split(u' ', Qt::SkipEmptyParts))
                     event.pitches.append(Pitch::fromToken(piece));
                 applyFlags(event, flags);
                 event.raw = text.sliced(tokenBegin, pos - tokenBegin);
@@ -870,7 +878,10 @@ void NoteStream::reindex()
 {
     SlotCounter counter;
     int slot = 0;
+    m_continuationBars.clear();
     for (int m = 0; m < m_measures.size(); ++m) {
+        if (m_measures.at(m).isContinuation())
+            m_continuationBars.insert(m + 1);
         int tick = 0;
         auto &events = m_measures[m].events;
         for (int e = 0; e < events.size(); ++e) {
@@ -921,6 +932,10 @@ QString NoteStream::toSource() const
         for (int i = 0; i < count && index < m_measures.size(); ++i, ++index) {
             QStringList tokens;
             const Measure &measure = m_measures.at(index);
+            if (!measure.markerText.isEmpty()) {
+                measureTexts.append(measure.markerText);
+                continue;
+            }
             for (qsizetype e = 0; e < measure.events.size(); ++e) {
                 const Event &event = measure.events.at(e);
                 const bool openTuplet = event.tuplet && event.tuplet->isStart;

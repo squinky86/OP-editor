@@ -162,7 +162,7 @@ int PlaybackPlan::tickAt(double seconds) const
     const int tickStart = measureStartTicks.at(measure);
     const int nextTick = measure + 1 < measureStartTicks.size()
         ? measureStartTicks.at(measure + 1)
-        : tickStart;
+        : totalTicks;
     if (nextStart <= measureStart)
         return tickStart;
     const double fraction = (seconds - measureStart) / (nextStart - measureStart);
@@ -176,21 +176,27 @@ PlaybackPlan buildPlan(const SongDocument &doc, const PlaybackOptions &options)
     // Measure grid: every part must agree, and where they do not the longest wins
     // so playback still covers the whole song.
     const int measureCount = doc.measureCount();
-    int tick = 0;
+    int spanEnd = -1;
     for (int m = 0; m < measureCount; ++m) {
-        plan.measureStartTicks.append(tick);
+        plan.measureStartTicks.append(plan.totalTicks);
         int measureTicks = doc.expectedTicksForMeasure(m + 1);
-        for (const Part &part : doc.parts) {
-            if (m < part.stream.measureCount())
-                measureTicks = std::max(measureTicks, part.stream.measures().at(m).playedTicks());
+        if (m > spanEnd) {
+            spanEnd = m + doc.sharedBreveBars(m) - 1;
+            // The breve sounds for the entire block, but each numbered bar
+            // advances the grid by just its own meter.
+            if (spanEnd == m) {
+                for (const Part &part : doc.parts) {
+                    if (m < part.stream.measureCount())
+                        measureTicks = std::max(measureTicks, part.stream.measures().at(m).playedTicks());
+                }
+            }
         }
         // Breve ratios can express very large (but individually valid) notes.
         // Refuse an unplayable timeline before constructing the MIDI tempo map.
-        if (measureTicks > ticks::MaxTimeline - tick)
+        if (measureTicks > ticks::MaxTimeline - plan.totalTicks)
             return {};
-        tick += measureTicks;
+        plan.totalTicks += measureTicks;
     }
-    const int totalTicks = tick;
 
     const TempoMap tempo(doc, options.tempoScale);
     for (const int measureTick : plan.measureStartTicks)
@@ -199,6 +205,8 @@ PlaybackPlan buildPlan(const SongDocument &doc, const PlaybackOptions &options)
     const int firstMeasure = std::max(0, options.fromMeasure);
     const int lastMeasure = options.toMeasure < 0 ? measureCount - 1
                                                   : std::min(options.toMeasure, measureCount - 1);
+    const int rangeStart = plan.measureStartTicks.value(firstMeasure, plan.totalTicks);
+    const int rangeEnd = plan.measureStartTicks.value(lastMeasure + 1, plan.totalTicks);
 
     for (int partIndex = 0; partIndex < doc.parts.size(); ++partIndex) {
         const Part &part = doc.parts.at(partIndex);
@@ -223,7 +231,9 @@ PlaybackPlan buildPlan(const SongDocument &doc, const PlaybackOptions &options)
             int cursor = plan.measureStartTicks.value(m, 0);
             for (int e = 0; e < measures.at(m).events.size(); ++e) {
                 const Event &event = measures.at(m).events.at(e);
-                const int endTick = cursor + event.playedTicks();
+                const int release = cursor + event.playedTicks();
+                const int startTick = std::max(cursor, rangeStart);
+                const int endTick = std::min(release, rangeEnd);
 
                 if (!event.dynamic.isEmpty()) {
                     velocity = velocityForDynamic(event.dynamic);
@@ -242,7 +252,7 @@ PlaybackPlan buildPlan(const SongDocument &doc, const PlaybackOptions &options)
                     Q_UNUSED(hairpinStartVelocity);
                 }
 
-                if (event.isSounding() && m >= firstMeasure) {
+                if (event.isSounding() && startTick < endTick) {
                     for (qsizetype pitchIndex = 0; pitchIndex < event.pitches.size();
                         ++pitchIndex) {
                         const int midiNote = event.pitches.at(pitchIndex).midiNote();
@@ -268,13 +278,13 @@ PlaybackPlan buildPlan(const SongDocument &doc, const PlaybackOptions &options)
                             continue;
                         }
                         if (event.tie) {
-                            held.insert(midiNote, Held { cursor, m, e, velocity });
+                            held.insert(midiNote, Held { startTick, m, e, velocity });
                             continue;
                         }
                         PlaybackNote note;
-                        note.startTick = cursor;
+                        note.startTick = startTick;
                         note.endTick = endTick;
-                        note.startSeconds = tempo.secondsAt(cursor);
+                        note.startSeconds = tempo.secondsAt(startTick);
                         note.endSeconds = tempo.secondsAt(endTick);
                         note.midiNote = midiNote;
                         note.velocity = velocity;
@@ -300,15 +310,15 @@ PlaybackPlan buildPlan(const SongDocument &doc, const PlaybackOptions &options)
                     }
                     held.clear();
                 }
-                cursor = endTick;
+                cursor = release;
             }
         }
         for (auto it = held.constBegin(); it != held.constEnd(); ++it) {
             PlaybackNote note;
             note.startTick = it->startTick;
-            note.endTick = totalTicks;
+            note.endTick = rangeEnd;
             note.startSeconds = tempo.secondsAt(it->startTick);
-            note.endSeconds = tempo.secondsAt(totalTicks);
+            note.endSeconds = tempo.secondsAt(rangeEnd);
             note.midiNote = it.key();
             note.velocity = it->velocity;
             note.partIndex = partIndex;
@@ -322,7 +332,7 @@ PlaybackPlan buildPlan(const SongDocument &doc, const PlaybackOptions &options)
         [](const PlaybackNote &a, const PlaybackNote &b) {
             return a.startSeconds < b.startSeconds;
         });
-    plan.totalSeconds = tempo.secondsAt(totalTicks);
+    plan.totalSeconds = tempo.secondsAt(plan.totalTicks);
     return plan;
 }
 
