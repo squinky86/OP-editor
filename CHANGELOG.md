@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added `\dottedbeat` (♩ = ♩.) to the Inspector and score. Playback switches to
+  150% of the song tempo on the marked note, keeping the pulse through the
+  chorus pickup in song 961.
 - Supported whole-bar breve continuations (`=`) in songs 839 and 894. The score
   keeps each hold on one system, playback sustains one attack, and phrase
   breaks use the numbered bar where the breve ends.

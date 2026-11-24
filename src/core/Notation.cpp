@@ -1052,6 +1052,7 @@ const QList<TempoMark> &tempoMarks()
         { QStringLiteral("allegro"), QStringLiteral("Allegro"), Kind::Step, 1.30 },
         { QStringLiteral("vivace"), QStringLiteral("Vivace"), Kind::Step, 1.45 },
         { QStringLiteral("presto"), QStringLiteral("Presto"), Kind::Step, 1.60 },
+        { QStringLiteral("dottedbeat"), QStringLiteral("♩ = ♩."), Kind::Step, 1.50 },
         { QStringLiteral("rit"), QStringLiteral("rit."), Kind::Gradual, 0.60 },
         { QStringLiteral("ritard"), QStringLiteral("ritard."), Kind::Gradual, 0.60 },
         { QStringLiteral("pocorit"), QStringLiteral("poco rit."), Kind::Gradual, 0.80 },

@@ -108,6 +108,7 @@ private Q_SLOTS:
         QTest::newRow("allegro") << QStringLiteral("allegro") << QStringLiteral("Allegro") << 100 << 130;
         QTest::newRow("vivace") << QStringLiteral("vivace") << QStringLiteral("Vivace") << 100 << 145;
         QTest::newRow("presto") << QStringLiteral("presto") << QStringLiteral("Presto") << 100 << 160;
+        QTest::newRow("dottedbeat") << QStringLiteral("dottedbeat") << QStringLiteral("♩ = ♩.") << 96 << 144;
         QTest::newRow("BPM floor") << QStringLiteral("largo") << QStringLiteral("Largo") << 25 << 20;
         QTest::newRow("round BPM") << QStringLiteral("adagio") << QStringLiteral("Adagio") << 90 << 68;
         QTest::newRow("changed base tempo") << QStringLiteral("allegro") << QStringLiteral("Allegro") << 50 << 65;
@@ -255,6 +256,9 @@ private Q_SLOTS:
         QTest::newRow("replace step")
             << QStringLiteral("c4\\allegro c4\\andante c4 c4")
             << QList<double>{allegro, andante, andante, andante} << 100;
+        QTest::newRow("dottedbeat pickup uses the song BPM and holds through spanend")
+            << QStringLiteral("c2\\largo fis'8@c[\\dottedbeat g'8] a'4 | b'4.\\spanend c'8 d'2")
+            << QList<double>{2.0, 0.2, 0.2, 0.4, 0.6, 0.3, 1.2} << 100;
         QTest::newRow("mark on terminator takes over at onset")
             << QStringLiteral("c4\\allegro c4 c4\\spanend\\andante c4")
             << QList<double>{allegro, allegro, andante, andante} << 100;

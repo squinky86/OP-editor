@@ -940,7 +940,7 @@ notes = "c1 | c1 | c1 | c1"
         QTemporaryDir dir;
         const QByteArray bytes = "title = 'Tempo editing'\ntempo_bpm = 100\n"
             "[parts.Solo]\nnotes = \"\"\"\n"
-            "c'4@c%f\\\\pocorit\\\\< d'4 e'4 f'4\\\\! | c'1\n\"\"\"\n";
+            "fis'8@c[%f\\\\pocorit\\\\< g'8] e'4 f'4\\\\! g'4 | c'1\n\"\"\"\n";
         write(QDir(dir.path()), "song.toml", bytes);
         Session session;
         InspectorPanel inspector(&session);
@@ -958,7 +958,7 @@ notes = "c1 | c1 | c1 | c1"
         for (const QString &name : {QStringLiteral("largo"), QStringLiteral("lento"),
                  QStringLiteral("adagio"), QStringLiteral("andante"), QStringLiteral("moderato"),
                  QStringLiteral("allegretto"), QStringLiteral("allegro"), QStringLiteral("vivace"),
-                 QStringLiteral("presto"), QStringLiteral("pocorit")}) {
+                 QStringLiteral("presto"), QStringLiteral("dottedbeat"), QStringLiteral("pocorit")}) {
             const int index = mark->findData(name);
             QVERIFY(index > 0);
             mark->setCurrentIndex(index);
@@ -969,11 +969,15 @@ notes = "c1 | c1 | c1 | c1"
             QCOMPARE(editor->toPlainText().toUtf8(), session.currentBytes());
             const auto reloaded = io::loadBytes("song.toml", session.currentBytes());
             QVERIFY(reloaded);
+            const auto &pickup = reloaded->parts.first().stream.measures().first().events.first();
+            QCOMPARE(pickup.tempoSpanner, name);
+            QVERIFY(pickup.beamStart && pickup.chorusStart);
             QCOMPARE(countBySeverity(validate(*reloaded), Severity::Error), 0);
         }
         session.setSelection({0, 0, 2});
         QCOMPARE(mark->currentIndex(), 0);
-        mark->setCurrentIndex(mark->findData("andante"));
+        mark->setCurrentIndex(mark->findData("dottedbeat"));
+        QCOMPARE(mark->currentText(), QStringLiteral("♩ = ♩. (150%)"));
         end->setChecked(true);
         QVERIFY(session.selectedEvent()->spannerEnd);
         const QByteArray changed = session.currentBytes();
@@ -991,9 +995,9 @@ notes = "c1 | c1 | c1 | c1"
         QVERIFY(session.save());
         QVERIFY(session.openSong(dir.filePath("song.toml")));
         session.setSelection({0, 0, 2});
-        QCOMPARE(mark->currentData().toString(), QStringLiteral("andante"));
+        QCOMPARE(mark->currentData().toString(), QStringLiteral("dottedbeat"));
         QVERIFY(end->isChecked());
-        editor->setPlainText(QString::fromUtf8(changed).replace("andante", "pocorit"));
+        editor->setPlainText(QString::fromUtf8(changed).replace("dottedbeat", "pocorit"));
         QVERIFY(source.commitPendingEdits());
         QCOMPARE(mark->currentData().toString(), QStringLiteral("pocorit"));
         // Removing a start leaves the terminator in place, and can be undone.

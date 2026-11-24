@@ -251,9 +251,9 @@ the active tempo. Ordinary `\rit`, `\ritard`, and `\rall` slow to 60%;
 the staff. A preceding step mark supplies the active tempo for the slowdown.
 
 Select a note, rest, or spacer and use **Inspector → Tempo mark** to add a
-gradual change, **a tempo**, or one of the new step marks. Step marks appear
-as bold words above the staff and immediately hold a percentage of the song's
-base tempo:
+gradual change, **a tempo**, or a step mark. Step marks appear in bold above
+the staff. Playback switches to the indicated percentage of the song's base
+tempo at the start of the marked note.
 
 | Mark | Base tempo |
 |---|---|
@@ -266,6 +266,12 @@ base tempo:
 | Allegro | 130% |
 | Vivace | 145% |
 | Presto | 160% |
+| ♩ = ♩. (`\dottedbeat`) | 150% |
+
+Choose **♩ = ♩. (150%)** on the lead note where the dotted-quarter pulse begins.
+Song 961 marks the beamed pickup to its 12/8 chorus with `fis'8@c[\\dottedbeat`
+in its TOML basic string. The quarter-note tempo changes from 96 to 144 BPM, so
+each new dotted quarter lasts as long as the old quarter.
 
 **End tempo mark** writes `\spanend` and restores the base tempo after that
 note. A new mark on the same terminating note takes over at its onset; the
