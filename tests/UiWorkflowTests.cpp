@@ -281,6 +281,58 @@ private Q_SLOTS:
         QVERIFY(!session.formatResetAt({1, 0}));
     }
 
+    void editingHeadnotesInSongsAndTranslations()
+    {
+        QTemporaryDir dir;
+        const QDir root(dir.path());
+        write(root, "song.toml", baseSong());
+        write(root, "song_es.toml", "title = 'Spanish'\n");
+        Session session;
+        HeaderPanel panel(&session);
+        auto *editor = panel.findChild<QPlainTextEdit *>("songHeadnote");
+        auto *inherit = panel.findChild<QPushButton *>("inheritHeadnote");
+        QVERIFY(editor && inherit);
+        QVERIFY(session.openSong(root.filePath("song.toml")));
+        QVERIFY(inherit->isHidden());
+        const QString original = QStringLiteral("To my brother,\nCheyenne, Wyo.");
+        editor->setPlainText(original);
+        QVERIFY(panel.hasPendingEdits());
+        panel.commitPendingEdits();
+        QVERIFY(session.save());
+        QVERIFY(session.currentBytes().contains("headnote = \"To my brother,\\nCheyenne, Wyo.\""));
+
+        session.setCurrentLanguage("es");
+        QCOMPARE(editor->toPlainText(), original);
+        QVERIFY(!inherit->isHidden() && !inherit->isEnabled());
+        auto *title = lineEditWithText(panel, "Spanish");
+        QVERIFY(title);
+        title->setText("Translation");
+        panel.commitPendingEdits();
+        QVERIFY(!session.document().headnote.present());
+        editor->setPlainText("A mi hermano");
+        panel.commitPendingEdits();
+        QCOMPARE(session.effectiveDocument().headnote.valueOr({}), QStringLiteral("A mi hermano"));
+        QVERIFY(inherit->isEnabled());
+        editor->clear();
+        panel.commitPendingEdits();
+        QVERIFY(session.currentBytes().contains("headnote = \"\""));
+        QVERIFY(session.save());
+        QVERIFY(editor->toPlainText().isEmpty());
+        inherit->click();
+        QCOMPARE(editor->toPlainText(), original);
+        QVERIFY(!session.document().headnote.present());
+        session.undoStack()->undo();
+        QVERIFY(editor->toPlainText().isEmpty());
+        session.undoStack()->redo();
+        QVERIFY(session.save());
+        const auto overlay = io::load(root.filePath("song_es.toml"));
+        QVERIFY(overlay && !overlay->headnote.present());
+        session.setCurrentLanguage("en");
+        editor->clear();
+        panel.commitPendingEdits();
+        QCOMPARE(session.currentBytes(), baseSong());
+    }
+
     void interleavedVerseControlSavesOverridesAndUndo()
     {
         QTemporaryDir dir;
@@ -2240,6 +2292,11 @@ notes = '''e''2.(\pocorit d''4) | c''2~ c''4\spanend s4'''
         const SongDocument draft = dialog.buildDocument();
         QCOMPARE(draft.workId, 1);
         QCOMPARE(draft.path, QDir(dir.path()).filePath(QStringLiteral("1/song.toml")));
+        QVERIFY(!draft.headnote.present());
+        auto *headnote = dialog.findChild<QPlainTextEdit *>("songHeadnote");
+        QVERIFY(headnote);
+        headnote->setPlainText("For my family\n1914");
+        QCOMPARE(dialog.buildDocument().headnote.valueOr({}), headnote->toPlainText());
     }
 
     void corpusUpdateStateIsVisibleWithoutDependingOnColor()

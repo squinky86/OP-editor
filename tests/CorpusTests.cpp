@@ -84,9 +84,11 @@ private Q_SLOTS:
             const auto parsed = io::loadBytes(path, *standard);
             QVERIFY2(parsed, qPrintable(path));
             auto expected = *doc;
-            // Standardization intentionally drops an explicitly empty subtitle.
+            // Blank headnotes in translations intentionally suppress inheritance.
             if (expected.subtitle.present() && expected.subtitle->isEmpty())
                 expected.subtitle.clear();
+            if (!expected.isOverlay && expected.headnote.present() && expected.headnote->trimmed().isEmpty())
+                expected.headnote.clear();
             QCOMPARE(io::serializeFresh(*parsed), io::serializeFresh(expected));
             const auto again = io::standardize(*parsed);
             QVERIFY2(again, qPrintable(path));

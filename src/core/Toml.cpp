@@ -720,8 +720,9 @@ QByteArray Edit::apply(const QByteArray &original) const
 QByteArray emitBasicString(const QString &text)
 {
     QByteArray out = "\"";
-    for (const QChar c : text) {
-        switch (c.unicode()) {
+    // Escape ASCII bytes after encoding so surrogate pairs stay together.
+    for (const char c : text.toUtf8()) {
+        switch (c) {
         case u'"': out += "\\\""; break;
         case u'\\': out += "\\\\"; break;
         case u'\n': out += "\\n"; break;
@@ -729,7 +730,7 @@ QByteArray emitBasicString(const QString &text)
         case u'\r': out += "\\r"; break;
         case u'\b': out += "\\b"; break;
         case u'\f': out += "\\f"; break;
-        default: out += QString(c).toUtf8(); break;
+        default: out += c; break;
         }
     }
     out += "\"";

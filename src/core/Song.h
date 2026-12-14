@@ -165,6 +165,7 @@ public:
     // -- header
     Field<QString> title;
     Field<QString> subtitle;
+    Field<QString> headnote;
     Field<bool> active;
     Field<QString> declaredLanguage;
     Field<QString> keySignature;
@@ -281,7 +282,8 @@ namespace io {
 [[nodiscard]] QByteArray serializeFresh(const SongDocument &doc);
 
 /// Reorder the current authored bytes without regenerating their values.
-/// Empty subtitles are omitted.
+/// Omit empty subtitles and blank base headnotes. A blank overlay headnote
+/// suppresses the inherited text.
 /// Comments and unknown fields/tables survive; array-of-table element order
 /// and its descendants remain intact. Repeating this is a no-op.
 [[nodiscard]] std::expected<QByteArray, LoadError> standardize(const SongDocument &doc);

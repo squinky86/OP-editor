@@ -18,6 +18,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSpinBox>
@@ -140,6 +141,18 @@ TransposeDirection TransposeDialog::direction() const
 
 // ------------------------------------------------------------ NewSongDialog ---
 
+QPlainTextEdit *makeHeadnoteEditor(QWidget *parent)
+{
+    auto *editor = new QPlainTextEdit(parent);
+    editor->setObjectName(QStringLiteral("songHeadnote"));
+    editor->setPlaceholderText(QObject::tr("Dedication, source line or epigraph"));
+    editor->setToolTip(QObject::tr("Copy the author's headnote exactly as printed under the title. "
+                                  "Use plain text and press Enter for a line break."));
+    editor->setMaximumHeight(72);
+    editor->setTabChangesFocus(true);
+    return editor;
+}
+
 NewSongDialog::NewSongDialog(Library *library, QWidget *parent)
     : QDialog(parent), m_library(library)
 {
@@ -149,6 +162,7 @@ NewSongDialog::NewSongDialog(Library *library, QWidget *parent)
     m_localDraftId = library->nextId();
     m_title = new QLineEdit(this);
     m_subtitle = new QLineEdit(this);
+    m_headnote = makeHeadnoteEditor(this);
     m_key = new QComboBox(this);
     m_key->addItems(validKeySignatures());
     m_key->setCurrentText(QStringLiteral("C"));
@@ -188,6 +202,7 @@ NewSongDialog::NewSongDialog(Library *library, QWidget *parent)
 
     layout->addRow(tr("Title"), m_title);
     layout->addRow(tr("Subtitle"), m_subtitle);
+    layout->addRow(tr("Headnote"), m_headnote);
     layout->addRow(tr("Key"), m_key);
     layout->addRow(tr("Metre"), metre);
     layout->addRow(tr("Tempo"), m_tempo);
@@ -228,6 +243,9 @@ SongDocument NewSongDialog::buildDocument() const
     doc.title.set(m_title->text().isEmpty() ? tr("Untitled") : m_title->text());
     if (!m_subtitle->text().isEmpty())
         doc.subtitle.set(m_subtitle->text());
+    const QString headnote = m_headnote->toPlainText();
+    if (!headnote.trimmed().isEmpty())
+        doc.headnote.set(headnote);
     doc.keySignature.set(m_key->currentText());
     doc.timeSigNumerator.set(m_numerator->value());
     doc.timeSigDenominator.set(m_denominator->currentData().toInt());

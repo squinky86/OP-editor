@@ -44,6 +44,61 @@ class DocumentTests : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+    void headnoteRoundTripsVerbatimAndEditsOnlyItsValue()
+    {
+        const QByteArray header = "title = 'T'\nsubtitle = 'S'\n";
+        const QByteArray tail = " # keep\nlanguage = 'en'\ncommentary = '<p>Notes</p>'\n";
+        const QByteArray original = header + "headnote = '''My littly daughter,\nPauline.'''" + tail;
+        auto doc = io::loadBytes("song.toml", original);
+        QVERIFY(doc);
+        QVERIFY(!doc->unknownKeys.contains("headnote"));
+        QCOMPARE(doc->headnote.valueOr({}), QStringLiteral("My littly daughter,\nPauline."));
+        QCOMPARE(io::serialize(*doc), original);
+        const QString edited = QStringLiteral(" To \"A & B\" 𝄞\nFrom <C> ");
+        doc->headnote.set(edited);
+        QVERIFY(doc->isDirty());
+        const QByteArray field = "headnote = \" To \\\"A & B\\\" 𝄞\\nFrom <C> \"";
+        QCOMPARE(io::serialize(*doc), header + field + tail);
+        for (const auto &bytes : { io::serialize(*doc), io::serializeFresh(*doc) }) {
+            QVERIFY(bytes.contains(field));
+            const auto parsed = io::loadBytes("song.toml", bytes);
+            QVERIFY(parsed);
+            QCOMPARE(parsed->headnote.valueOr({}), edited);
+        }
+        doc->markClean();
+        QVERIFY(!doc->isDirty());
+        const auto invalid = io::loadBytes("song.toml", "headnote = ['two', 'lines']\n");
+        QVERIFY(!invalid);
+        QVERIFY(invalid.error().formatted().contains("headnote"));
+    }
+
+    void headnoteOrderAndBlankOverrides()
+    {
+        const QByteArray header = "title = 'T'\nsubtitle = 'S'\n";
+        const QByteArray language = "language = 'en'\n";
+        auto doc = io::loadBytes("song.toml", header + language);
+        QVERIFY(doc);
+        doc->headnote.set("To my brother");
+        const QByteArray field = "headnote = \"To my brother\"\n";
+        QCOMPARE(io::serialize(*doc), header + field + language);
+        const auto shuffled = io::loadBytes("song.toml", field + header + language);
+        QVERIFY(shuffled);
+        const auto ordered = io::standardize(*shuffled);
+        QVERIFY(ordered);
+        QCOMPARE(*ordered, header + field + language);
+
+        const QByteArray blank = "title = 'T'\nsubtitle = ''\nheadnote = '  ' # keep\n";
+        const auto base = io::loadBytes("song.toml", blank);
+        const auto overlay = io::loadBytes("song_es.toml", blank);
+        QVERIFY(base && overlay);
+        QCOMPARE(io::serialize(*base), blank);
+        const auto clean = io::standardize(*base);
+        const auto translated = io::standardize(*overlay);
+        QVERIFY(clean && translated);
+        QCOMPARE(*clean, QByteArray("title = 'T'\n\n# keep\n"));
+        QCOMPARE(*translated, QByteArray("title = 'T'\nheadnote = '  ' # keep\n"));
+    }
+
     void formatResetsRoundTripMergeAndRemainIndependentOfPhrasing()
     {
         const QByteArray original = "non_breaking_format_resets = ['1:16', '1:64'] # keep\n" + baseSong();

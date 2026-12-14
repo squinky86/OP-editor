@@ -140,6 +140,15 @@ Edit through Score, Lyrics, Source, Song, or Inspector. The window title
 and language tab gain a dot when that language has unsaved work. Translations
 have independent dirty state and undo history.
 
+Use **Song → Headnote** for a dedication, inscription, source line, or epigraph
+printed with the title. Copy the plain text exactly, including spelling and
+punctuation. Press Enter for a line break. The editor saves it as `\n` in TOML.
+Use **Commentary** for editorial notes in HTML.
+
+Translations inherit the base headnote. Edit it to supply a translation, clear
+the text to hide it in that language, or click **Inherit** to restore the base
+text. Clearing the headnote on the base song removes the field.
+
 To move a song into another key, press **Convert…** beside Key in the Song
 tab, or choose **Edit ▸ Convert to another key…**. Select a target key and
 direction, then press **Transpose**. Every voice moves by the same interval,

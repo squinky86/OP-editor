@@ -173,6 +173,14 @@ HeaderPanel::HeaderPanel(Session *session, QWidget *parent) : QWidget(parent), m
 
     m_title = new QLineEdit(this);
     m_subtitle = new QLineEdit(this);
+    m_headnote = makeHeadnoteEditor(this);
+    m_inheritHeadnote = new QPushButton(tr("Inherit"), this);
+    m_inheritHeadnote->setObjectName(QStringLiteral("inheritHeadnote"));
+    m_inheritHeadnote->setToolTip(tr("Remove the translation's override and use the headnote from song.toml."));
+    m_inheritHeadnote->hide();
+    connect(m_inheritHeadnote, &QPushButton::clicked, this, [this] {
+        m_session->mutate(tr("Inherit headnote"), [](SongDocument &doc) { doc.headnote.clear(); });
+    });
     m_key = new QComboBox(this);
     m_key->setObjectName(QStringLiteral("songKeySignature"));
     m_key->setToolTip(tr("Key signature metadata. Use Convert to transpose all notes as well."));
@@ -245,6 +253,10 @@ HeaderPanel::HeaderPanel(Session *session, QWidget *parent) : QWidget(parent), m
 
     layout->addRow(tr("Title"), m_title);
     layout->addRow(tr("Subtitle"), m_subtitle);
+    auto *headnoteRow = new QHBoxLayout;
+    headnoteRow->addWidget(m_headnote, 1);
+    headnoteRow->addWidget(m_inheritHeadnote);
+    layout->addRow(tr("Headnote"), headnoteRow);
     auto *keyField = new QWidget(this);
     keyField->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
     auto *keyRow = new QHBoxLayout(keyField);
@@ -281,6 +293,7 @@ HeaderPanel::HeaderPanel(Session *session, QWidget *parent) : QWidget(parent), m
     connect(m_optionalBreakThreshold, &QLineEdit::editingFinished, this, onEdit);
     connect(m_title, &QLineEdit::textChanged, this, pending);
     connect(m_subtitle, &QLineEdit::textChanged, this, pending);
+    connect(m_headnote, &QPlainTextEdit::textChanged, this, pending);
     connect(m_timeNumerator, &QSpinBox::valueChanged, this, pending);
     connect(m_tempo, &QSpinBox::valueChanged, this, pending);
     connect(m_verseCount, &QSpinBox::valueChanged, this, pending);
@@ -299,6 +312,7 @@ HeaderPanel::HeaderPanel(Session *session, QWidget *parent) : QWidget(parent), m
     connect(m_timeSigChanges, &QPushButton::clicked, this, &HeaderPanel::editTimeSigChanges);
     // A multi-line box has no editingFinished, and polling textChanged would put
     // one undo step on the stack per keystroke. Commit when focus leaves it.
+    m_headnote->installEventFilter(this);
     m_copyrights->installEventFilter(this);
     m_commentary->installEventFilter(this);
 
@@ -309,7 +323,8 @@ HeaderPanel::HeaderPanel(Session *session, QWidget *parent) : QWidget(parent), m
 
 bool HeaderPanel::eventFilter(QObject *watched, QEvent *event)
 {
-    if (event->type() == QEvent::FocusOut && (watched == m_copyrights || watched == m_commentary))
+    if (event->type() == QEvent::FocusOut
+        && (watched == m_headnote || watched == m_copyrights || watched == m_commentary))
         commit();
     return QWidget::eventFilter(watched, event);
 }
@@ -351,6 +366,12 @@ void HeaderPanel::refresh()
 
     m_title->setText(doc.title.valueOr(effective.title.valueOr(QString())));
     m_subtitle->setText(doc.subtitle.valueOr(effective.subtitle.valueOr(QString())));
+    m_headnote->setPlainText(effective.headnote.valueOr(QString()));
+    // Qt normalizes line endings. Compare against the displayed text so that
+    // editing another field never rewrites a headnote or creates an override.
+    m_displayedHeadnote = m_headnote->toPlainText();
+    m_inheritHeadnote->setVisible(doc.isOverlay);
+    m_inheritHeadnote->setEnabled(doc.headnote.present());
     m_key->setCurrentText(effective.keySignature.valueOr(QStringLiteral("C")));
     m_timeNumerator->setValue(effective.timeSigNumerator.valueOr(4));
     selectTimeSignatureDenominator(m_timeDenominator, effective.timeSigDenominator.valueOr(4));
@@ -385,6 +406,7 @@ void HeaderPanel::refresh()
             if (!present)
                 inherited.append(name);
         };
+        note(tr("headnote"), doc.headnote.present());
         note(tr("key"), doc.keySignature.present());
         note(tr("metre"), doc.timeSigNumerator.present());
         note(tr("tempo"), doc.tempoBpm.present());
@@ -417,6 +439,7 @@ void HeaderPanel::commit()
     const QString commentary = m_commentary->toPlainText();
     const QString title = m_title->text();
     const QString subtitle = m_subtitle->text();
+    const QString headnote = m_headnote->toPlainText();
     const QString key = m_key->currentText();
     const int numerator = m_timeNumerator->value();
     const int denominator = m_timeDenominator->currentData().toInt();
@@ -443,6 +466,7 @@ void HeaderPanel::commit()
     const bool titleChanged = differs(effective.title.valueOr(QString()) != title, "title");
     const bool subtitleChanged
         = differs(effective.subtitle.valueOr(QString()) != subtitle, "subtitle");
+    const bool headnoteChanged = differs(m_displayedHeadnote != headnote, "headnote");
     const bool keyChanged = differs(effective.keySignature.valueOr(QString()) != key, "key");
     const bool metreChanged = differs(effective.timeSigNumerator.valueOr(4) != numerator
             || effective.timeSigDenominator.valueOr(4) != denominator,
@@ -483,6 +507,13 @@ void HeaderPanel::commit()
                 doc.subtitle.clear();
             else
                 doc.subtitle.set(subtitle);
+        }
+        if (headnoteChanged) {
+            // An explicit empty translation suppresses the base headnote.
+            if (!doc.isOverlay && headnote.trimmed().isEmpty())
+                doc.headnote.clear();
+            else
+                doc.headnote.set(headnote);
         }
         if (keyChanged)
             doc.keySignature.set(key);

@@ -26,16 +26,14 @@ QT_END_NAMESPACE
 
 namespace ope::ui {
 
-/// Title, key, metre, tempo, verse count, copyrights, commentary.
+/// Song identity, headnote, musical settings, copyrights and commentary.
 class HeaderPanel : public QWidget {
     Q_OBJECT
 public:
     explicit HeaderPanel(Session *session, QWidget *parent = nullptr);
     void refresh();
     /// Flush the multi-line boxes, which only commit on focus-out. Save must
-    /// call this: Ctrl+S is a shortcut and does not move focus, so a copyright
-    /// or commentary line typed just before it would never reach the document
-    /// and would then be wiped by the post-save refresh.
+    /// call this because Ctrl+S does not move focus.
     void commitPendingEdits() { commit(); }
     [[nodiscard]] bool hasPendingEdits() const noexcept { return m_pending; }
 
@@ -55,6 +53,9 @@ private:
     bool m_pending = false;
     QLineEdit *m_title = nullptr;
     QLineEdit *m_subtitle = nullptr;
+    QPlainTextEdit *m_headnote = nullptr;
+    QPushButton *m_inheritHeadnote = nullptr;
+    QString m_displayedHeadnote;
     QComboBox *m_key = nullptr;
     QSpinBox *m_timeNumerator = nullptr;
     QComboBox *m_timeDenominator = nullptr;

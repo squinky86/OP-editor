@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Added multiline headnotes to New Song and the Song tab. Translations can
+  inherit, replace, or hide the original headnote.
+- Fixed TOML string saving for Unicode characters such as the treble clef (𝄞).
 - Added `\dottedbeat` (♩ = ♩.) to the Inspector and score. Playback switches to
   150% of the song tempo on the marked note, keeping the pulse through the
   chorus pickup in song 961.

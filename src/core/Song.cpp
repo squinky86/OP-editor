@@ -23,6 +23,7 @@ const QStringList &canonicalHeaderOrder()
     static const QStringList order {
         QStringLiteral("title"),
         QStringLiteral("subtitle"),
+        QStringLiteral("headnote"),
         QStringLiteral("language"),
         QStringLiteral("active"),
         QStringLiteral("copyrights"),
@@ -690,7 +691,7 @@ bool SongDocument::isDirty() const
     if (!removedTables.isEmpty())
         return true;
     const auto anyDirty = [](auto &&...fields) { return (fields.dirty() || ...); };
-    if (anyDirty(title, subtitle, active, declaredLanguage, keySignature, timeSigNumerator,
+    if (anyDirty(title, subtitle, headnote, active, declaredLanguage, keySignature, timeSigNumerator,
             timeSigDenominator, tempoBpm, verseCount, defaultVerses, copyrights, commentary,
             convergeVerses, interleaveVerseLyrics, phraseBreaks, optionalPhraseBreaks, nonBreakingPhraseBreaks, nonBreakingFormatResets,
             optionalBreakThresholdTicks, timeSigChanges))
@@ -719,7 +720,7 @@ void SongDocument::markClean()
 {
     removedTables.clear();
     const auto clean = [](auto &...fields) { (fields.markClean(), ...); };
-    clean(title, subtitle, active, declaredLanguage, keySignature, timeSigNumerator,
+    clean(title, subtitle, headnote, active, declaredLanguage, keySignature, timeSigNumerator,
         timeSigDenominator, tempoBpm, verseCount, defaultVerses, copyrights, commentary,
         convergeVerses, interleaveVerseLyrics, phraseBreaks, optionalPhraseBreaks, nonBreakingPhraseBreaks, nonBreakingFormatResets,
         optionalBreakThresholdTicks, timeSigChanges);
@@ -883,6 +884,15 @@ std::expected<SongDocument, LoadError> loadBytes(const QString &path, QByteArray
     const toml::Document &src = doc.source;
     bindString(doc.title, src.rootPair(QStringLiteral("title")));
     bindString(doc.subtitle, src.rootPair(QStringLiteral("subtitle")));
+    if (const auto *headnote = src.rootPair(QStringLiteral("headnote"))) {
+        if (headnote->value.kind != toml::ValueKind::String) {
+            LoadError error;
+            error.path = path;
+            error.message = QStringLiteral("headnote must be a plain text string");
+            return std::unexpected(error);
+        }
+        bindString(doc.headnote, headnote);
+    }
     bindBool(doc.active, src.rootPair(QStringLiteral("active")));
     bindString(doc.declaredLanguage, src.rootPair(QStringLiteral("language")));
     bindString(doc.keySignature, src.rootPair(QStringLiteral("key_signature")));
@@ -1157,6 +1167,7 @@ QByteArray serialize(const SongDocument &doc)
 
     stringField(QStringLiteral("title"), doc.title);
     stringField(QStringLiteral("subtitle"), doc.subtitle);
+    stringField(QStringLiteral("headnote"), doc.headnote);
     stringField(QStringLiteral("language"), doc.declaredLanguage);
     boolField(QStringLiteral("active"), doc.active);
     if (doc.copyrights.dirty()) {
@@ -1337,6 +1348,8 @@ QByteArray serializeFresh(const SongDocument &doc)
         line("title = " + toml::emitBasicString(*doc.title));
     if (doc.subtitle.present())
         line("subtitle = " + toml::emitBasicString(*doc.subtitle));
+    if (doc.headnote.present())
+        line("headnote = " + toml::emitBasicString(*doc.headnote));
     if (doc.declaredLanguage.present())
         line("language = " + toml::emitBasicString(*doc.declaredLanguage));
     if (doc.active.present())
@@ -1413,18 +1426,22 @@ std::expected<QByteArray, LoadError> standardize(const SongDocument &doc)
     auto current = loadBytes(doc.path, bytes);
     if (!current)
         return std::unexpected(current.error());
-    if (const auto *subtitle = current->source.rootPair(QStringLiteral("subtitle"));
-        subtitle && subtitle->value.kind == toml::ValueKind::String
-        && subtitle->value.string.isEmpty()) {
-        const qsizetype begin = lineStartAfterBom(current->source, subtitle->span.begin);
-        const qsizetype end = current->source.lineEnd(subtitle->value.span.end);
+    toml::Edit removeEmpty;
+    const auto omit = [&](const toml::KeyValue *pair) {
+        const qsizetype begin = lineStartAfterBom(current->source, pair->span.begin);
+        const qsizetype end = current->source.lineEnd(pair->value.span.end);
         // Keep an inline comment as a standalone comment when removing the field.
-        const QByteArray comment = bytes.sliced(subtitle->value.span.end,
-            end - subtitle->value.span.end).trimmed();
-        toml::Edit edit;
-        edit.replace({ begin, end }, comment.isEmpty() ? QByteArray()
+        const QByteArray comment = bytes.sliced(pair->value.span.end,
+            end - pair->value.span.end).trimmed();
+        removeEmpty.replace({ begin, end }, comment.isEmpty() ? QByteArray()
             : comment + (bytes.contains("\r\n") ? "\r\n" : "\n"));
-        bytes = edit.apply(bytes);
+    };
+    if (current->subtitle.present() && current->subtitle->isEmpty())
+        omit(current->source.rootPair(QStringLiteral("subtitle")));
+    if (!current->isOverlay && current->headnote.present() && current->headnote->trimmed().isEmpty())
+        omit(current->source.rootPair(QStringLiteral("headnote")));
+    if (!removeEmpty.isEmpty()) {
+        bytes = removeEmpty.apply(bytes);
         current = loadBytes(doc.path, bytes);
         if (!current)
             return std::unexpected(current.error());
@@ -1580,6 +1597,7 @@ SongDocument mergeOverlay(const SongDocument &base, const SongDocument &overlay)
     if (!merged.title.present() || merged.title->trimmed().isEmpty())
         merged.title = base.title;
     inheritString(merged.subtitle, base.subtitle);
+    inheritString(merged.headnote, base.headnote);
     inheritString(merged.keySignature, base.keySignature);
     inheritString(merged.commentary, base.commentary);
     inheritInt(merged.timeSigNumerator, base.timeSigNumerator);

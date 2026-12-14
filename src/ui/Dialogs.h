@@ -19,11 +19,14 @@ class QComboBox;
 class QDialogButtonBox;
 class QLabel;
 class QLineEdit;
+class QPlainTextEdit;
 class QSpinBox;
 class QTableWidget;
 QT_END_NAMESPACE
 
 namespace ope::ui {
+
+QPlainTextEdit *makeHeadnoteEditor(QWidget *parent);
 
 class TransposeDialog : public QDialog {
     Q_OBJECT
@@ -51,6 +54,7 @@ private:
     int m_localDraftId = 0;
     QLineEdit *m_title = nullptr;
     QLineEdit *m_subtitle = nullptr;
+    QPlainTextEdit *m_headnote = nullptr;
     QComboBox *m_key = nullptr;
     QSpinBox *m_numerator = nullptr;
     QComboBox *m_denominator = nullptr;
