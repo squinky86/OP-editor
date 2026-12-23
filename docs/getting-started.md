@@ -91,6 +91,31 @@ number, then click the result.
   information, amber for warnings, and red for errors. Clicking a
   navigable finding moves to its note or lyric slot.
 
+### Small notes
+
+Select a main note or rest and open **Inspector ▸ Small notes**. Choose **Add**
+to start a run at the selection, then type the notes in the second column.
+Double-click a small teal note in the score to edit its run. A single click
+selects the main note where the run begins.
+
+In song 1283, *Lifted*, the soprano and tenor each have a run at the start of
+measure 8. The soprano part contains this line after its `notes` block.
+
+```toml
+small_notes = { "8:0" = "e'4( fis'4 gis'4 a'4 b'4 d''4)" }
+```
+
+The first measure is 1 and the first tick is 0. A quarter note lasts 16 ticks.
+Use single pitches and rests with durations `1`, `2`, `4`, `8`, or `16`, dots,
+ties, solid slurs, and beams. Each run must end on a main note boundary in
+the same bar. Avoid spacers, breves, overlapping runs in one voice, and runs
+that cross a chorus or coda start.
+
+Small notes transpose with the part. The main line determines lyrics, playback,
+and phrase break positions. A translation inherits each part's runs until you
+edit them. Remove all rows to hide the runs in that translation (`small_notes = {}`).
+Choose **Inherit from base** to follow the base song again.
+
 ### Breves and recitation
 
 Select a note and press **0**, or choose **breve** under **Inspector ▸ Duration**.

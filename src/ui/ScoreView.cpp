@@ -18,6 +18,7 @@
 namespace ope::ui {
 namespace {
 
+constexpr qreal CueScale = 0.72;
 constexpr qreal StaffGapSpaces = 8.0;      ///< vertical gap between staves
 constexpr qreal SystemGapSpaces = 5.0;
 constexpr qreal LyricRowSpaces = 2.2;
@@ -182,12 +183,39 @@ MeasureGrid ScoreView::buildGrid(int measureIndex) const
     grid.hasRecitation = !recitationTicks.isEmpty();
     if (hasBreve)
         grid.leftPadding = 1.5;
+    // A cue shares the rhythmic grid, but cannot create a new ruler target.
+    // Reserve a separate notehead column when voices coincide on one staff.
+    const auto mainTicks = tickSet;
+    QMap<QPair<int, int>, int> voicesAtTick;
+    QHash<int, qreal> extraWidth;
+    for (auto it = m_smallNotes.cbegin(); it != m_smallNotes.cend(); ++it) {
+        const int partIndex = it.key();
+        const auto staff = doc.parts.at(partIndex).staffNumber.opt();
+        for (const auto &run : it.value()) {
+            if (run.measure != measureIndex + 1)
+                continue;
+            for (const auto &event : run.notes.events) {
+                const int tick = run.startTick + event.tickInMeasure;
+                qreal shift = tickSet.contains(tick) ? 2.5 * space : 0;
+                if (staff)
+                    shift += 2.2 * space * voicesAtTick[{*staff, tick}]++;
+                grid.cueShifts.insert({partIndex, tick}, shift);
+                extraWidth[tick] = std::max(extraWidth.value(tick), shift);
+            }
+        }
+    }
+    for (auto it = extraWidth.cbegin(); it != extraWidth.cend(); ++it)
+        tickSet.insert(it.key());
     grid.ticks = QList<int>(tickSet.constBegin(), tickSet.constEnd());
     std::sort(grid.ticks.begin(), grid.ticks.end());
     while (!grid.ticks.isEmpty() && grid.ticks.last() >= measureTicks)
         grid.ticks.removeLast();
     if (grid.ticks.isEmpty())
         grid.ticks.append(0);
+
+    grid.mainTicks = grid.ticks;
+    if (!grid.cueShifts.isEmpty())
+        grid.mainTicks.removeIf([&](int tick) { return !mainTicks.contains(tick); });
 
     qreal offset = 0;
     for (qsizetype i = 0; i < grid.ticks.size(); ++i) {
@@ -201,7 +229,7 @@ MeasureGrid ScoreView::buildGrid(int measureIndex) const
         const qreal words = syllableWidth.value(grid.ticks.at(i), 0.0) + syllableGap
             + (recitationTicks.contains(grid.ticks.at(i)) ? syllableWidth.value(next, 0.0) / 2 : 0);
         const qreal tempo = tempoWidth.value(grid.ticks.at(i), 0.0) + syllableGap;
-        offset += std::max({natural, words, tempo});
+        offset += std::max({natural + extraWidth.value(grid.ticks.at(i)), words, tempo});
     }
     grid.total = std::max<qreal>(offset, space);
     return grid;
@@ -247,6 +275,7 @@ void ScoreView::relayout()
     m_systems.clear();
     m_boxes.clear();
     m_measureToSystem.clear();
+    m_smallNotes.clear();
 
     if (!m_session->isOpen()) {
         viewport()->update();
@@ -274,6 +303,12 @@ void ScoreView::relayout()
         staffTemplate.append(staff);
     }
 
+    for (int i = 0; i < doc.parts.size(); ++i) {
+        for (const auto &run : smallNoteRuns(doc, doc.parts.at(i))) {
+            if (run.error.isEmpty())
+                m_smallNotes[i].append(run);
+        }
+    }
     const int measureCount = doc.measureCount();
     if (measureCount == 0) {
         viewport()->update();
@@ -290,7 +325,8 @@ void ScoreView::relayout()
         box.lastIndex = m + bars - 1;
         box.grid = buildGrid(m);
         const qreal natural = box.grid.total + (box.grid.leftPadding + 0.5) * space;
-        box.width = box.grid.hasRecitation ? natural : std::min(available, natural);
+        box.width = box.grid.hasRecitation || !box.grid.cueShifts.isEmpty()
+            ? natural : std::min(available, natural);
         box.expectedTicks = doc.expectedTicksForMeasure(m + 1) * bars;
         box.actualTicks = box.expectedTicks;
         for (const Part &part : doc.parts) {
@@ -367,6 +403,17 @@ void ScoreView::relayout()
                 for (int voice = 0; voice < staff.partIndices.size(); ++voice) {
                     const int index = staff.partIndices.at(voice);
                     const Part &part = doc.parts.at(index);
+                    for (const auto &run : m_smallNotes.value(index)) {
+                        if (run.measure - 1 < first || run.measure - 1 > last)
+                            continue;
+                        for (const auto &note : run.notes.events) {
+                            if (note.isRest())
+                                continue;
+                            const qreal position = staffPositionFor(note.pitches.first(), *staff.clef);
+                            above = std::max(above, (position - 4 + 5 * CueScale) * space);
+                            bottom = std::max(bottom, (4 - position + 5 * CueScale) * space);
+                        }
+                    }
                     for (int m = first; m <= last && m < part.stream.measureCount(); ++m) {
                         for (const Event &event : part.stream.measures().at(m).events) {
                             if (!event.tempoSpanner.isEmpty()) {
@@ -583,17 +630,31 @@ void ScoreView::paintStaff(QPainter &painter, const SystemBox &system, const Sta
         for (int i = 0; i < staff.partIndices.size(); ++i)
             paintPart(painter, system, staff, staff.partIndices.at(i),
                 directions.at(i) == voicing::Stem::Up, directions.at(i) == voicing::Stem::Down);
+        for (int index : staff.partIndices) {
+            const auto *role = voicing::role(doc.parts.at(index).choralType.valueOr({}));
+            const bool down = role && role->stem == voicing::Stem::Down;
+            for (const auto &run : m_smallNotes.value(index)) {
+                if (run.measure - 1 >= system.firstMeasure && run.measure - 1 <= system.lastMeasure)
+                    paintPart(painter, system, staff, index, !down, down, &run);
+            }
+        }
     }
 }
 
 void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const StaffBox &staff,
-    int partIndex, bool forceStemUp, bool forceStemDown)
+    int partIndex, bool forceStemUp, bool forceStemDown, const SmallRun *cue)
 {
     const SongDocument &doc = m_session->effectiveDocument();
     const Part &part = doc.parts.at(partIndex);
-    const qreal space = m_staffSpace;
+    // Shrink the glyphs and stems only. Pitch still uses the full staff spacing.
+    const qreal space = cue ? CueScale * m_staffSpace : m_staffSpace;
+    const qreal middle = staff.top + 2 * m_staffSpace;
+    const auto pitchY = [&](qreal position) { return staff.top + (4 - position) * m_staffSpace; };
     const Selection selection = m_session->selection();
     const bool ghosted = part.inheritedFromBase && part.notesInherited && doc.isOverlay;
+
+    const QColor normalInk = cue ? QColor(0x00, 0x72, 0x70)
+                                 : ghosted ? colorInherited() : colorText();
 
     struct Placed {
         const Event *event = nullptr;
@@ -605,24 +666,27 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
     QList<Placed> placed;
 
     for (const MeasureBox &measureBox : system.measures) {
-        if (measureBox.index >= part.stream.measureCount())
+        if ((cue && measureBox.index != cue->measure - 1)
+            || measureBox.index >= part.stream.measureCount())
             continue;
-        const Measure &measure = part.stream.measures().at(measureBox.index);
+        const Measure &measure = cue ? cue->notes : part.stream.measures().at(measureBox.index);
         if (measure.events.isEmpty())
             continue;
 
         // Events sit on the measure's shared spacing grid, so voices line up
         // vertically and every syllable has room.
-        int tick = 0;
+        int tick = cue ? cue->startTick : 0;
+        bool inBeam = false;
         for (int e = 0; e < measure.events.size(); ++e) {
             const Event &event = measure.events.at(e);
-            const qreal x = xForTick(measureBox, tick);
+            const qreal x = xForTick(measureBox, tick)
+                + (cue ? measureBox.grid.cueShifts.value({partIndex, tick}) : 0);
             tick = ticks::addClamped(tick, event.playedTicks());
 
-            const bool selected = selection.partIndex == partIndex
+            const bool selected = !cue && selection.partIndex == partIndex
                 && selection.measureIndex == measureBox.index && selection.eventIndex == e;
 
-            QColor ink = ghosted ? colorInherited() : colorText();
+            QColor ink = normalInk;
             if (selected)
                 ink = colorSelection();
             if (m_playbackTick >= 0) {
@@ -646,14 +710,14 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
                     painter.save();
                     painter.setPen(QPen(colorSelection(), 1.5));
                     painter.setBrush(colorSelectionFill());
-                    painter.drawEllipse(QPointF(x, staff.top + 2 * space),
+                    painter.drawEllipse(QPointF(x, middle),
                         1.35 * space, 1.35 * space);
                     painter.restore();
                 }
                 painter.save();
                 painter.setPen(Qt::NoPen);
                 painter.setBrush(event.isSpacer() ? colorSpacer() : ink);
-                painter.translate(x, staff.top + 2 * space);
+                painter.translate(x, middle);
                 painter.scale(space, space);
                 if (event.isSpacer()) {
                     // Spacers are invisible in print; here they are drawn faintly
@@ -671,15 +735,17 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
                     painter.setPen(Qt::NoPen);
                     for (int d = 0; d < event.duration.dots; ++d)
                         painter.drawEllipse(
-                            QPointF(x + (0.9 + d * 0.4) * space, staff.top + 1.5 * space),
+                            QPointF(x + (0.9 + d * 0.4) * space, middle - 0.5 * space),
                             0.13 * space, 0.13 * space);
                 }
                 EventBox box;
                 box.partIndex = partIndex;
                 box.measureIndex = measureBox.index;
-                box.eventIndex = e;
-                box.rect = QRectF(x - space, staff.top, 2 * space, 4 * space);
-                box.head = QPointF(x, staff.top + 2 * space);
+                box.eventIndex = cue ? cue->anchorIndex : e;
+                if (cue)
+                    box.smallNoteKey = cue->key;
+                box.rect = QRectF(x - space, middle - 2 * space, 2 * space, 4 * space);
+                box.head = QPointF(x, middle);
                 m_boxes.append(box);
                 continue;
             }
@@ -697,7 +763,7 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
             for (int p = 0; p < event.pitches.size(); ++p) {
                 const Pitch &pitch = event.pitches.at(p);
                 const qreal position = staffPositionFor(pitch, *staff.clef);
-                const qreal y = staff.top + 4 * space - position * space;
+                const qreal y = pitchY(position);
 
                 if (selected) {
                     painter.save();
@@ -710,11 +776,11 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
                 // Ledger lines.
                 painter.setPen(QPen(colorStaff(), 1.0));
                 for (qreal ledger = 5; ledger <= position; ledger += 1.0)
-                    painter.drawLine(QPointF(x - 0.95 * space, staff.top + 4 * space - ledger * space),
-                        QPointF(x + 0.95 * space, staff.top + 4 * space - ledger * space));
+                    painter.drawLine(QPointF(x - 0.95 * space, pitchY(ledger)),
+                        QPointF(x + 0.95 * space, pitchY(ledger)));
                 for (qreal ledger = -1; ledger >= position; ledger -= 1.0)
-                    painter.drawLine(QPointF(x - 0.95 * space, staff.top + 4 * space - ledger * space),
-                        QPointF(x + 0.95 * space, staff.top + 4 * space - ledger * space));
+                    painter.drawLine(QPointF(x - 0.95 * space, pitchY(ledger)),
+                        QPointF(x + 0.95 * space, pitchY(ledger)));
 
                 if (pitch.alter != 0) {
                     painter.save();
@@ -749,7 +815,7 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
                 }
             }
 
-            const qreal headY = staff.top + 4 * space - primaryPosition * space;
+            const qreal headY = pitchY(primaryPosition);
             if (event.duration.base >= 2) {
                 const qreal stemX = x + (stemUp ? 0.62 : -0.62) * space;
                 const qreal stemEnd = headY + (stemUp ? -3.3 : 3.3) * space;
@@ -759,7 +825,8 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
                 // Flags, but only where no beam covers this note: the exporter
                 // runs \autoBeamOff, so a beam exists only where [ ] says so.
                 const int flags = flagCountFor(event.duration.base);
-                const bool beamed = event.beamStart || event.beamEnd;
+                const bool beamed = event.beamStart || event.beamEnd || (cue && inBeam);
+                inBeam = (inBeam || event.beamStart) && !event.beamEnd;
                 if (flags > 0 && !beamed) {
                     painter.save();
                     painter.setPen(Qt::NoPen);
@@ -834,7 +901,9 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
             EventBox box;
             box.partIndex = partIndex;
             box.measureIndex = measureBox.index;
-            box.eventIndex = e;
+            box.eventIndex = cue ? cue->anchorIndex : e;
+            if (cue)
+                box.smallNoteKey = cue->key;
             const qreal headWidth = event.duration.base == 0 ? 1.3 * space : space;
             box.rect = QRectF(x - headWidth, headY - space, 2 * headWidth, 2 * space);
             box.head = QPointF(x, headY);
@@ -852,42 +921,77 @@ void ScoreView::paintPart(QPainter &painter, const SystemBox &system, const Staf
 
     // Beams, ties, and slurs drawn over the placed notes of this system.
     painter.setPen(Qt::NoPen);
-    const QColor ink = ghosted ? colorInherited() : colorText();
+    const QColor ink = normalInk;
     for (int i = 0; i < placed.size(); ++i) {
         const Placed &from = placed.at(i);
-        if (from.event->beamStart) {
+        const bool beamAsSlur = cue && from.event->beamStart && from.event->duration.base < 8;
+        if (from.event->beamStart && !beamAsSlur) {
             for (int j = i + 1; j < placed.size(); ++j) {
                 const Placed &to = placed.at(j);
-                const qreal y1 = from.head.y() + (from.stemUp ? -3.3 : 3.3) * space;
-                const qreal y2 = to.head.y() + (to.stemUp ? -3.3 : 3.3) * space;
-                const qreal x1 = from.head.x() + (from.stemUp ? 0.62 : -0.62) * space;
-                const qreal x2 = to.head.x() + (to.stemUp ? 0.62 : -0.62) * space;
-                painter.setBrush(ink);
-                QPainterPath beam;
-                const qreal thickness = 0.45 * space;
-                beam.moveTo(x1, y1);
-                beam.lineTo(x2, y2);
-                beam.lineTo(x2, y2 + (from.stemUp ? thickness : -thickness));
-                beam.lineTo(x1, y1 + (from.stemUp ? thickness : -thickness));
-                beam.closeSubpath();
-                painter.drawPath(beam);
+                const Placed &left = cue ? placed.at(j - 1) : from;
+                const auto stemTip = [space](const Placed &note) {
+                    return note.head + QPointF(0.62, -3.3) * (note.stemUp ? space : -space);
+                };
+                const QLineF beam(stemTip(left), stemTip(to));
+                const auto drawBeam = [&](QPointF start, QPointF end) {
+                    const QPointF thickness(0, (left.stemUp ? 0.45 : -0.45) * space);
+                    QPainterPath path;
+                    path.moveTo(start);
+                    path.lineTo(end);
+                    path.lineTo(end + thickness);
+                    path.lineTo(start + thickness);
+                    path.closeSubpath();
+                    painter.fillPath(path, ink);
+                };
+                drawBeam(beam.p1(), beam.p2());
+                if (cue) {
+                    // A sixteenth needs a second beam, or a short hook if
+                    // neither neighbour is another sixteenth.
+                    const bool a = left.event->duration.base == 16;
+                    const bool b = to.event->duration.base == 16;
+                    const bool hookRight = a && !b
+                        && (j == i + 1 || placed.at(j - 2).event->duration.base != 16);
+                    const bool hookLeft = b && !a && to.event->beamEnd;
+                    if ((a && b) || hookRight || hookLeft) {
+                        const QPointF offset(0, (left.stemUp ? 0.8 : -0.8) * space);
+                        drawBeam(beam.pointAt(hookLeft ? 0.7 : 0) + offset,
+                            beam.pointAt(hookRight ? 0.3 : 1) + offset);
+                    }
+                }
                 if (to.event->beamEnd)
                     break;
             }
         }
-        const bool slurLike = from.event->slurStart || from.event->dashedSlurStart;
+        const bool slurLike = beamAsSlur || from.event->slurStart || from.event->dashedSlurStart;
         if (slurLike) {
             for (int j = i + 1; j < placed.size(); ++j) {
                 const Placed &to = placed.at(j);
-                const bool ends = from.event->slurStart ? to.event->slurEnd : to.event->dashedSlurEnd;
+                const bool ends = beamAsSlur ? to.event->beamEnd
+                    : from.event->slurStart ? to.event->slurEnd : to.event->dashedSlurEnd;
                 if (!ends && j + 1 < placed.size())
                     continue;
                 QPainterPath curve;
-                const qreal lift = 2.0 * space;
-                curve.moveTo(from.head.x(), from.head.y() - lift * 0.5);
-                curve.quadTo((from.head.x() + to.head.x()) / 2,
-                    std::min(from.head.y(), to.head.y()) - lift,
-                    to.head.x(), to.head.y() - lift * 0.5);
+                if (cue) {
+                    // Keep the slur outside the run even when a middle note
+                    // rises higher (or falls lower) than both ends.
+                    const qreal sign = from.stemUp ? -1.0 : 1.0;
+                    qreal outer = sign * from.head.y();
+                    for (int k = i + 1; k <= j; ++k)
+                        outer = std::max(outer, sign * placed.at(k).head.y());
+                    const auto endpoint = [&](const QPointF &head) {
+                        return sign * (std::max(sign * head.y(), outer - 2 * space) + 3.8 * space);
+                    };
+                    const qreal edge = sign * (outer + 5.6 * space);
+                    const qreal inset = (to.head.x() - from.head.x()) / 5;
+                    curve.moveTo(from.head.x(), endpoint(from.head));
+                    curve.cubicTo(from.head.x() + inset, edge, to.head.x() - inset, edge,
+                        to.head.x(), endpoint(to.head));
+                } else {
+                    curve.moveTo(from.head.x(), from.head.y() - space);
+                    curve.quadTo((from.head.x() + to.head.x()) / 2,
+                        std::min(from.head.y(), to.head.y()) - 2 * space,
+                        to.head.x(), to.head.y() - space);
+                }
                 QPen pen(ink, std::max(1.0, space * 0.11));
                 if (from.event->dashedSlurStart)
                     pen.setStyle(Qt::DashLine);
@@ -944,7 +1048,7 @@ void ScoreView::paintLyrics(
 
             // Find where that event was drawn.
             const auto box = std::find_if(m_boxes.begin(), m_boxes.end(), [&](const EventBox &b) {
-                return b.partIndex == partIndex && b.measureIndex == position.measureIndex
+                return b.smallNoteKey.isEmpty() && b.partIndex == partIndex && b.measureIndex == position.measureIndex
                     && b.eventIndex == position.eventIndex;
             });
             if (box == m_boxes.end())
@@ -1120,6 +1224,11 @@ void ScoreView::mouseDoubleClickEvent(QMouseEvent *event)
 {
     const QPointF point = event->position() + QPointF(horizontalScrollBar()->value(), verticalScrollBar()->value());
     if (const EventBox *box = hitTest(point)) {
+        if (!box->smallNoteKey.isEmpty()) {
+            m_session->setSelection({box->partIndex, box->measureIndex, box->eventIndex});
+            Q_EMIT requestSmallNotesEdit();
+            return;
+        }
         const SongDocument &doc = m_session->effectiveDocument();
         if (box->partIndex < doc.parts.size()) {
             const Part &part = doc.parts.at(box->partIndex);
@@ -1410,7 +1519,7 @@ bool ScoreView::rulerTargetAt(QPointF point, int &lane, int &measureIndex, int &
             // only kind the format can express, and the only kind that passes
             // R9.5. The measure's grid already holds every voice's note starts.
             const int measureTicks = std::max(1, measure.expectedTicks);
-            QList<int> candidates = measure.grid.ticks;
+            QList<int> candidates = measure.grid.mainTicks;
             candidates.append(measureTicks);
             qreal bestDistance = std::numeric_limits<qreal>::max();
             for (const int candidate : candidates) {
@@ -1480,6 +1589,11 @@ void ScoreView::mouseMoveEvent(QMouseEvent *event)
                     tooltip += u'\n' + staff.problem;
             }
         }
+    }
+    if (const auto *box = hitTest(point); box && !box->smallNoteKey.isEmpty()) {
+        const auto &part = m_session->effectiveDocument().parts.at(box->partIndex);
+        tooltip = tr("%1 small notes at %2 — double-click to edit\n%3")
+            .arg(part.name, box->smallNoteKey, part.smallNotes->value(box->smallNoteKey));
     }
     viewport()->setToolTip(tooltip);
     int lane = -1;

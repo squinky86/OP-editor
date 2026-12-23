@@ -214,6 +214,10 @@ In the score view:
 | `Ctrl+Enter` | copy this marking to every voice sounding on the beat |
 | `Ctrl+wheel` | zoom |
 
+Use **Inspector ▸ Small notes** to add optional cue runs to a part. Double-click
+a teal cue in the score to edit its run. [Small notes](docs/getting-started.md#small-notes)
+transpose with the music and leave lyrics and playback unchanged.
+
 Breves use duration `0` (two whole notes), including rests and chords. Inspector
 edits the duration, dots, breve scale (`*N/D`), and recitation syllable count
 (`@count`). For example, song 839 uses `b'0@7` for seven syllables at one onset

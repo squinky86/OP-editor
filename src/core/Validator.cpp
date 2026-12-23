@@ -3,6 +3,7 @@
 
 #include "Validator.h"
 #include "Clefs.h"
+#include "SmallNotes.h"
 #include "Voicing.h"
 
 #include <QHash>
@@ -280,6 +281,12 @@ QList<Finding> validate(
     // ------------------------------------------------------------- token issues
 
     for (const Part &part : doc.parts) {
+        for (const auto &run : smallNoteRuns(doc, part)) {
+            if (!run.error.isEmpty())
+                add(Severity::Error, QStringLiteral("E-SMALL-NOTES"),
+                    QStringLiteral("small_notes \"%1\": %2").arg(run.key, run.error),
+                    part.name, run.measure, run.anchorIndex);
+        }
         for (const TokenIssue &issue : part.tokenIssues) {
             const int measure = issue.measureIndex + 1;
             switch (issue.code) {

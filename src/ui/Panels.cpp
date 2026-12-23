@@ -697,6 +697,13 @@ InspectorPanel::InspectorPanel(Session *session, QWidget *parent)
             m_session->setSelection({ m_partSelector->itemData(index).toInt(), 0, 0 });
     });
 
+    m_smallNotes = new QPushButton(this);
+    m_smallNotes->setObjectName(QStringLiteral("partSmallNotes"));
+    m_smallNotes->setToolTip(tr("small_notes — edit optional cue runs for this part. "
+                                "Add starts at the selected main note or rest."));
+    layout->addWidget(m_smallNotes);
+    connect(m_smallNotes, &QPushButton::clicked, this, &InspectorPanel::editSmallNotes);
+
     auto *noteBox = new QGroupBox(tr("Selected note"), this);
     auto *noteLayout = new QVBoxLayout(noteBox);
     m_noteInfo = new QLabel(tr("Nothing selected"), noteBox);
@@ -845,6 +852,9 @@ void InspectorPanel::refresh()
         m_partSelector->addItem(voicing::label(doc.parts.at(index)), index);
     m_partSelector->setCurrentIndex(m_partSelector->findData(selection.partIndex));
     const bool hasPart = selection.isValid() && selection.partIndex < doc.parts.size();
+    m_smallNotes->setEnabled(hasPart);
+    const auto count = hasPart ? doc.parts.at(selection.partIndex).smallNotes.valueOr({}).size() : 0;
+    m_smallNotes->setText(count ? tr("Small notes (%1)…").arg(count) : tr("Small notes…"));
     const Event *selectedEvent = m_session->selectedEvent();
     const bool breve = selectedEvent && selectedEvent->duration.base == 0;
     m_noteDuration->setEnabled(selectedEvent != nullptr);
@@ -958,6 +968,34 @@ void InspectorPanel::refresh()
         m_spliceReport->setText(lines.join(u'\n'));
     }
     m_loading = false;
+}
+
+void InspectorPanel::editSmallNotes()
+{
+    const auto &song = m_session->effectiveDocument();
+    const Part *part = song.part(m_partName);
+    if (!part || !isEnabled())
+        return;
+    const QString name = part->name;
+    const Part *authored = m_session->document().part(name);
+    const bool inherited = song.isOverlay && (!authored || !authored->smallNotes.present());
+    const auto original = part->smallNotes.valueOr({});
+    const auto *event = m_session->selectedEvent();
+    const PhraseBreak selected { m_session->selection().measureIndex + 1,
+        event ? ticks::toPhraseTicks(event->tickInMeasure) : 0 };
+    SmallNotesDialog dialog(song, *part, selected, inherited, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const auto runs = dialog.runs();
+    if (runs && *runs == original)
+        return;
+    m_session->mutate(tr("Edit small notes in %1").arg(name), [&](SongDocument &doc) {
+        auto &field = doc.ensurePart(name).smallNotes;
+        if (!runs || (runs->isEmpty() && !doc.isOverlay))
+            field.clear();
+        else
+            field.set(*runs);
+    });
 }
 
 void InspectorPanel::commitRhythm(QObject *control)

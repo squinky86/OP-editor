@@ -91,6 +91,23 @@ private:
     QDialogButtonBox *m_buttons = nullptr;
 };
 
+class SmallNotesDialog : public QDialog {
+    Q_OBJECT
+public:
+    SmallNotesDialog(const SongDocument &song, const Part &part, PhraseBreak selected,
+        bool inherited, QWidget *parent = nullptr);
+    /// After acceptance, nullopt restores inheritance, an empty map hides the runs.
+    [[nodiscard]] std::optional<SmallNotes> runs() const { return m_runs; }
+
+private:
+    void apply();
+    SongDocument m_song;
+    QString m_partName;
+    QTableWidget *m_table = nullptr;
+    QLabel *m_error = nullptr;
+    std::optional<SmallNotes> m_runs;
+};
+
 /// Edits `[[time_sig_changes]]`: the measure a metre change starts at, the new
 /// metre, and how many measures it lasts. Five songs in the corpus use it, and
 /// a wrong entry makes every measure in its range fail tick validation.

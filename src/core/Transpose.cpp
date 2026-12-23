@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Jon Hood, OpenPsalm.com
 #include "Transpose.h"
+#include "SmallNotes.h"
 #include "Validator.h"
 
 namespace ope {
@@ -28,6 +29,27 @@ Pitch transposePitch(const Pitch &pitch, Transposition interval)
         result.alter = midi - result.midiNote();
     }
     return result;
+}
+
+std::expected<bool, QString> transposeMeasure(Measure &measure,
+    const QString &partName, Transposition interval)
+{
+    bool changed = false;
+    for (Event &event : measure.events) {
+        for (Pitch &pitch : event.pitches) {
+            if (!QStringLiteral("ABCDEFG").contains(pitch.step))
+                return std::unexpected(QStringLiteral("Fix the invalid pitch in %1 before transposing.").arg(partName));
+            const Pitch transposed = transposePitch(pitch, interval);
+            if (transposed.midiNote() < 0 || transposed.midiNote() > 127)
+                return std::unexpected(QStringLiteral("Transposing %1 would move a note outside the supported playback range. Choose the other direction.").arg(partName));
+            if (transposed != pitch) {
+                pitch = transposed;
+                event.dirty = true;
+                changed = true;
+            }
+        }
+    }
+    return changed;
 }
 
 } // namespace
@@ -74,26 +96,34 @@ std::expected<SongDocument, QString> transposeSong(const SongDocument &authored,
         NoteStream stream = part.stream;
         bool changed = false;
         for (Measure &measure : stream.measures()) {
-            for (Event &event : measure.events) {
-                for (Pitch &pitch : event.pitches) {
-                    if (!QStringLiteral("ABCDEFG").contains(pitch.step))
-                        return std::unexpected(QStringLiteral("Fix the invalid pitch in %1 before transposing.").arg(part.name));
-                    const Pitch transposed = transposePitch(pitch, *interval);
-                    if (transposed.midiNote() < 0 || transposed.midiNote() > 127)
-                        return std::unexpected(QStringLiteral("Transposing %1 would move a note outside the supported playback range. Choose the other direction.").arg(part.name));
-                    if (transposed != pitch) {
-                        pitch = transposed;
-                        event.dirty = true;
-                        changed = true;
-                    }
-                }
-            }
+            const auto transposed = transposeMeasure(measure, part.name, *interval);
+            if (!transposed)
+                return std::unexpected(transposed.error());
+            changed |= *transposed;
         }
         if (changed) {
             Part &target = result.ensurePart(part.name);
             target.notes.set(stream.toSource());
             target.reparse();
         }
+
+        SmallNotes cues = part.smallNotes.valueOr({});
+        for (auto &run : smallNoteRuns(effective, part)) {
+            if (!run.error.isEmpty())
+                return std::unexpected(QStringLiteral("Fix small_notes %1 in %2 before transposing: %3")
+                    .arg(run.key, part.name, run.error));
+            const auto transposed = transposeMeasure(run.notes, part.name, *interval);
+            if (!transposed)
+                return std::unexpected(transposed.error());
+            if (*transposed) {
+                QStringList notes;
+                for (const auto &event : std::as_const(run.notes.events))
+                    notes.append(event.text());
+                cues[run.key] = notes.join(u' ');
+            }
+        }
+        if (part.smallNotes.present() && cues != *part.smallNotes)
+            result.ensurePart(part.name).smallNotes.set(cues);
     }
     result.keySignature.set(targetKey);
     return result;

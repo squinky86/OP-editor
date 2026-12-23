@@ -24,9 +24,9 @@ QTextStream &out()
 /// Force every token to be re-emitted and confirm the result parses back to the
 /// same notes. This is the real fidelity test: a byte-identical save of an
 /// untouched file only proves nothing was written.
-bool checkReemitPart(const Part &part, QStringList &problems)
+bool checkReemitStream(const NoteStream &stream, const QString &name, QStringList &problems)
 {
-    NoteStream copy = part.stream;
+    NoteStream copy = stream;
     for (Measure &measure : copy.measures()) {
         for (Event &event : measure.events)
             event.dirty = true;
@@ -35,23 +35,23 @@ bool checkReemitPart(const Part &part, QStringList &problems)
     QList<TokenIssue> issues;
     const NoteStream reparsed = NoteStream::parse(emitted, &issues);
 
-    if (reparsed.measureCount() != part.stream.measureCount()) {
+    if (reparsed.measureCount() != stream.measureCount()) {
         problems.append(QStringLiteral("%1: re-emitted stream has %2 measures, expected %3")
-                            .arg(part.name)
+                            .arg(name)
                             .arg(reparsed.measureCount())
-                            .arg(part.stream.measureCount()));
+                            .arg(stream.measureCount()));
         return false;
     }
     for (qsizetype m = 0; m < reparsed.measureCount(); ++m) {
-        if (part.stream.measures().at(m).markerText != reparsed.measures().at(m).markerText) {
-            problems.append(QStringLiteral("%1 m%2: continuation marker changed").arg(part.name).arg(m + 1));
+        if (stream.measures().at(m).markerText != reparsed.measures().at(m).markerText) {
+            problems.append(QStringLiteral("%1 m%2: continuation marker changed").arg(name).arg(m + 1));
             return false;
         }
-        const QList<Event> &before = part.stream.measures().at(m).events;
+        const QList<Event> &before = stream.measures().at(m).events;
         const QList<Event> &after = reparsed.measures().at(m).events;
         if (before.size() != after.size()) {
             problems.append(QStringLiteral("%1 m%2: %3 events after re-emit, expected %4")
-                                .arg(part.name)
+                                .arg(name)
                                 .arg(m + 1)
                                 .arg(after.size())
                                 .arg(before.size()));
@@ -62,7 +62,7 @@ bool checkReemitPart(const Part &part, QStringList &problems)
             const Event &b = after.at(e);
             const auto mismatch = [&](const QString &what) {
                 problems.append(QStringLiteral("%1 m%2 event %3: %4 changed (`%5` → `%6`)")
-                                    .arg(part.name)
+                                    .arg(name)
                                     .arg(m + 1)
                                     .arg(e)
                                     .arg(what, a.raw, b.text()));
@@ -109,6 +109,20 @@ bool checkReemitPart(const Part &part, QStringList &problems)
                 mismatch(QStringLiteral("tuplet"));
                 return false;
             }
+        }
+    }
+    return true;
+}
+
+bool checkReemitPart(const Part &part, QStringList &problems)
+{
+    if (!checkReemitStream(part.stream, part.name, problems))
+        return false;
+    if (part.smallNotes.present()) {
+        for (auto it = part.smallNotes->cbegin(); it != part.smallNotes->cend(); ++it) {
+            const QString name = QStringLiteral("%1 small_notes %2").arg(part.name, it.key());
+            if (!checkReemitStream(NoteStream::parse(it.value()), name, problems))
+                return false;
         }
     }
     return true;

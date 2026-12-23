@@ -12,6 +12,7 @@
 
 #include "app/Session.h"
 #include "core/Voicing.h"
+#include "core/SmallNotes.h"
 #include <QLineF>
 
 #include <QAbstractScrollArea>
@@ -28,6 +29,7 @@ struct EventBox {
     QRectF rect;      ///< hit-test area
     QPointF head;     ///< notehead centre
     bool stemUp = true;
+    QString smallNoteKey; ///< cue hit targets point at their main-line anchor
     QLineF stem;      ///< also selectable when independent voices share a head
 };
 
@@ -41,6 +43,8 @@ struct EventBox {
 /// it, because they all read the same grid.
 struct MeasureGrid {
     QList<int> ticks;      ///< ascending note-start ticks, always starting at 0
+    QList<int> mainTicks; ///< only the main line can anchor a phrase break
+    QMap<QPair<int, int>, qreal> cueShifts; ///< (part, tick) to horizontal offset
     QList<qreal> offsets;  ///< natural x of each tick, from the measure's content start
     qreal total = 1.0;     ///< natural width of the whole measure
     qreal leftPadding = 1.1; ///< staff spaces, allowing for wide breve heads
@@ -106,6 +110,7 @@ public:
 
 Q_SIGNALS:
     void statusMessage(const QString &message);
+    void requestSmallNotesEdit();
     void requestLyricEdit(const QString &partName, int slot);
 
 protected:
@@ -121,7 +126,7 @@ private:
     void paintSystem(QPainter &painter, const SystemBox &system);
     void paintStaff(QPainter &painter, const SystemBox &system, const StaffBox &staff);
     void paintPart(QPainter &painter, const SystemBox &system, const StaffBox &staff,
-        int partIndex, bool forceStemUp, bool forceStemDown);
+        int partIndex, bool forceStemUp, bool forceStemDown, const SmallRun *cue = nullptr);
     void paintLyrics(QPainter &painter, const SystemBox &system, const StaffBox &staff);
     void paintPhraseRuler(QPainter &painter, const SystemBox &system);
     void paintMeasureProblems(QPainter &painter, const SystemBox &system);
@@ -169,6 +174,7 @@ private:
     Session *m_session = nullptr;
     QList<SystemBox> m_systems;
     QList<EventBox> m_boxes;
+    QMap<int, QList<SmallRun>> m_smallNotes; ///< valid runs by part index
     QHash<int, int> m_measureToSystem;
     qreal m_staffSpace = 7.5;   ///< pixels per staff space; the zoom control
     qreal m_leftMargin = 0;

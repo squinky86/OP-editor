@@ -83,6 +83,144 @@ class UiWorkflowTests : public QObject {
     Q_OBJECT
 
 private Q_SLOTS:
+    void addSmallRunToInheritedPart()
+    {
+        QTemporaryDir dir;
+        const QByteArray base = "title = 'Cues'\n[parts.Solo]\nnotes = 'c2 d2'\n"
+            "small_notes = { '1:0' = 'c4( d4)' }\n";
+        write(QDir(dir.path()), "song.toml", base);
+        write(QDir(dir.path()), "song_es.toml", "title = 'Spanish'\n");
+        Session session;
+        QVERIFY(session.openSong(dir.filePath("song.toml")));
+        session.setCurrentLanguage("es");
+        InspectorPanel inspector(&session);
+        session.setSelection({0, 0, 1});
+        QTimer::singleShot(0, &inspector, [&] {
+            auto *dialog = inspector.findChild<SmallNotesDialog *>();
+            QVERIFY(dialog);
+            QTimer::singleShot(2000, dialog, &QDialog::reject);
+            dialog->findChild<QPushButton *>("addSmallRun")->click();
+            auto *table = dialog->findChild<QTableWidget *>();
+            QCOMPARE(table->rowCount(), 2);
+            QCOMPARE(table->item(1, 0)->text(), "1:32");
+            auto *editor = table->findChild<QLineEdit *>();
+            QVERIFY(editor);
+            QTest::keyClicks(editor, "e16[ f16 g8] a4");
+            QTest::keyClick(editor, Qt::Key_Return);
+            QCoreApplication::processEvents();
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        });
+        inspector.findChild<QPushButton *>("partSmallNotes")->click();
+        const auto *part = session.document().part(u"Solo");
+        QVERIFY(part && !part->notes.present() && part->smallNotes.present());
+        QCOMPARE(part->smallNotes->value("1:0"), "c4( d4)");
+        QCOMPARE(part->smallNotes->value("1:32"), "e16[ f16 g8] a4");
+        QCOMPARE(session.currentBytes("en"), base);
+        ScoreView view(&session);
+        view.resize(420, 280);
+        view.show();
+        QCoreApplication::processEvents();
+        view.viewport()->grab();
+        QCOMPARE(view.eventBoxes().size(), 8);
+        session.undoStack()->undo();
+        QCOMPARE(session.currentBytes(), "title = 'Spanish'\n");
+    }
+
+    void smallNotesInScoreAndInspector()
+    {
+        QFile fixture(QFINDTESTDATA("fixtures/small-notes-1283.toml"));
+        QVERIFY(fixture.open(QIODevice::ReadOnly));
+        const auto original = fixture.readAll();
+        QTemporaryDir dir;
+        write(QDir(dir.path()), "song.toml", original);
+        write(QDir(dir.path()), "song_es.toml", "title = 'Spanish'\n");
+        Session session;
+        QVERIFY(session.openSong(dir.filePath("song.toml")));
+        ScoreView score(&session);
+        InspectorPanel inspector(&session);
+        connect(&score, &ScoreView::requestSmallNotesEdit, &inspector, &InspectorPanel::editSmallNotes);
+        QSignalSpy lyrics(&score, &ScoreView::requestLyricEdit);
+        score.resize(1100, 1200);
+        score.show();
+        QCoreApplication::processEvents();
+        score.viewport()->grab();
+        QList<EventBox> cues;
+        for (const auto &box : score.eventBoxes()) {
+            if (!box.smallNoteKey.isEmpty()) {
+                QCOMPARE(box.smallNoteKey, "8:0");
+                QCOMPARE(box.eventIndex, 0);
+                QCOMPARE(box.measureIndex, 7);
+                cues.append(box);
+            }
+        }
+        QCOMPARE(cues.size(), 12);
+        QCOMPARE(session.effectiveDocument().parts.at(cues.first().partIndex).name, "Soprano");
+        QCOMPARE(session.effectiveDocument().parts.at(cues.last().partIndex).name, "Tenor");
+        for (const auto &system : score.systems()) {
+            for (const auto &bar : system.measures) {
+                if (bar.index == 7) {
+                    QVERIFY(bar.ticksMatch);
+                    QCOMPARE(bar.grid.ticks.size(), 6);
+                    QCOMPARE(bar.grid.mainTicks.size(), 3);
+                    QVERIFY(!bar.grid.mainTicks.contains(ticks::Quarter));
+                }
+            }
+        }
+
+        QTimer::singleShot(0, &inspector, [&] {
+            auto *dialog = inspector.findChild<SmallNotesDialog *>();
+            QVERIFY(dialog);
+            QTimer::singleShot(1000, dialog, &QDialog::reject);
+            auto *table = dialog->findChild<QTableWidget *>();
+            auto *ok = dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+            QCOMPARE(table->currentRow(), 0);
+            QCOMPARE(table->item(0, 0)->text(), "8:0");
+            table->item(0, 1)->setText("a'4");
+            ok->click();
+            QVERIFY(dialog->isVisible());
+            table->item(0, 1)->setText("a'2.( b'2.)");
+            ok->click();
+        });
+        QTest::mouseDClick(score.viewport(), Qt::LeftButton, Qt::NoModifier, cues.at(2).head.toPoint());
+        QCOMPARE(lyrics.count(), 0);
+        QByteArray expected = original;
+        expected.replace("e'4( fis'4 gis'4 a'4 b'4 d''4)", "a'2.( b'2.)");
+        QCOMPARE(session.currentBytes(), expected);
+        session.undoStack()->undo();
+        QCOMPARE(session.currentBytes(), original);
+        session.undoStack()->redo();
+        QCOMPARE(session.currentBytes(), expected);
+
+        session.setCurrentLanguage("es");
+        session.setSelection({cues.first().partIndex, 7, 0});
+        auto *button = inspector.findChild<QPushButton *>("partSmallNotes");
+        QVERIFY(button && button->isEnabled());
+        QTimer::singleShot(0, &inspector, [&] {
+            auto *dialog = inspector.findChild<SmallNotesDialog *>();
+            QVERIFY(dialog);
+            QTimer::singleShot(1000, dialog, &QDialog::reject);
+            auto *table = dialog->findChild<QTableWidget *>();
+            QCOMPARE(table->item(0, 1)->text(), "a'2.( b'2.)");
+            dialog->findChild<QPushButton *>("removeSmallRun")->click();
+            QCOMPARE(table->rowCount(), 0);
+            dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+        });
+        button->click();
+        QVERIFY(session.currentBytes().contains("small_notes = {}"));
+        QVERIFY(!session.currentBytes().contains("\nnotes = "));
+        QVERIFY(session.effectiveDocument().part(u"Soprano")->smallNotes->isEmpty());
+        QCOMPARE(session.currentBytes("en"), expected);
+        QVERIFY(session.save());
+        QTimer::singleShot(0, &inspector, [&] {
+            auto *dialog = inspector.findChild<SmallNotesDialog *>();
+            QVERIFY(dialog);
+            dialog->findChild<QPushButton *>("inheritSmallNotes")->click();
+        });
+        button->click();
+        QVERIFY(!session.currentBytes().contains("small_notes"));
+        QCOMPARE(session.effectiveDocument().part(u"Soprano")->smallNotes->value("8:0"), "a'2.( b'2.)");
+    }
+
     void breveInspectorScoreAndLyricsPreserveSong839()
     {
         QFile fixture(QFINDTESTDATA("fixtures/breve-839.toml"));

@@ -359,6 +359,7 @@ void MainWindow::buildLayout()
         [this](const QString &message) { statusBar()->showMessage(message, 4000); });
     connect(m_lyrics, &LyricsPanel::statusMessage, this,
         [this](const QString &message) { statusBar()->showMessage(message, 4000); });
+    connect(m_score, &ScoreView::requestSmallNotesEdit, m_inspector, &InspectorPanel::editSmallNotes);
     connect(m_score, &ScoreView::requestLyricEdit, this, [this](const QString &part, int slot) {
         m_lyricsSection->setExpanded(true);
         m_lyrics->focusSlot(part, slot);

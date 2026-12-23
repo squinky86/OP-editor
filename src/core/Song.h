@@ -130,12 +130,17 @@ struct LyricSection {
     [[nodiscard]] QStringList syllableTypes() const;
 };
 
+/// Authored measure:tick keys and optional note strings. An explicit empty
+/// table suppresses all inherited runs in a translation.
+using SmallNotes = QMap<QString, QString>;
+
 struct Part {
     QString name;
     Field<QString> choralType;
     Field<QString> clef;
     Field<int> staffNumber;
     Field<QString> notes;
+    Field<SmallNotes> smallNotes;
     Field<QList<int>> suppressVerses;
     Field<QStringList> suppressVersesWhen;
     Field<QString> spliceLyricsInto;

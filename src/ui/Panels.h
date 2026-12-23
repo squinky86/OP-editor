@@ -97,6 +97,7 @@ class InspectorPanel : public QWidget {
     Q_OBJECT
 public:
     explicit InspectorPanel(Session *session, QWidget *parent = nullptr);
+    void editSmallNotes();
     void refresh();
 
 private:
@@ -114,6 +115,7 @@ private:
     QSpinBox *m_syllableCount = nullptr;
     QComboBox *m_tempoMark = nullptr;
     QCheckBox *m_tempoEnd = nullptr;
+    QPushButton *m_smallNotes = nullptr;
     QComboBox *m_partSelector = nullptr;
     QComboBox *m_choralType = nullptr;
     QComboBox *m_clef = nullptr;

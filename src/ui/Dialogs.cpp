@@ -4,6 +4,7 @@
 #include "Dialogs.h"
 
 #include "core/Validator.h"
+#include "core/SmallNotes.h"
 
 #include <QCheckBox>
 #include <QClipboard>
@@ -473,6 +474,110 @@ SongDocument TranslationDialog::buildOverlay() const
         overlay.lyrics.insert(it.key(), section);
     }
     return overlay;
+}
+
+// --------------------------------------------------------- SmallNotesDialog ---
+
+SmallNotesDialog::SmallNotesDialog(const SongDocument &song, const Part &part,
+    PhraseBreak selected, bool inherited, QWidget *parent)
+    : QDialog(parent), m_song(song), m_partName(part.name)
+{
+    setWindowTitle(tr("Small notes — %1").arg(part.name));
+    resize(580, 340);
+    auto *layout = new QVBoxLayout(this);
+    auto *help = new QLabel(tr("Start each run at a main note or rest. Count measures from 1 "
+        "and ticks from 0 (quarter = 16). End on a note boundary in the same bar. "
+        "Small notes take no lyrics and are silent in playback.\n"
+        "Example for 32 ticks — e'4( fis'4)"), this);
+    help->setWordWrap(true);
+    layout->addWidget(help);
+
+    m_table = new QTableWidget(0, 2, this);
+    m_table->setObjectName(QStringLiteral("smallNotesRuns"));
+    m_table->setHorizontalHeaderLabels({tr("Measure:tick"), tr("Notes")});
+    m_table->horizontalHeader()->setStretchLastSection(true);
+    m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_table->verticalHeader()->hide();
+    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_table->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    layout->addWidget(m_table, 1);
+    const auto addRow = [this](const QString &key, const QString &notes) {
+        const int row = m_table->rowCount();
+        m_table->insertRow(row);
+        m_table->setItem(row, 0, new QTableWidgetItem(key));
+        m_table->setItem(row, 1, new QTableWidgetItem(notes));
+        return row;
+    };
+    for (const auto &run : smallNoteRuns(song, part)) {
+        const int row = addRow(run.key, part.smallNotes->value(run.key));
+        if (PhraseBreak::fromString(run.key) == selected)
+            m_table->setCurrentCell(row, 1);
+    }
+
+    auto *actions = new QHBoxLayout;
+    auto *add = new QPushButton(tr("Add at %1").arg(selected.toString()), this);
+    auto *remove = new QPushButton(tr("Remove run"), this);
+    add->setObjectName(QStringLiteral("addSmallRun"));
+    remove->setObjectName(QStringLiteral("removeSmallRun"));
+    actions->addWidget(add);
+    actions->addWidget(remove);
+    actions->addStretch();
+    layout->addLayout(actions);
+    connect(add, &QPushButton::clicked, this, [this, addRow, selected] {
+        const int row = addRow(selected.toString(), {});
+        m_table->setCurrentCell(row, 1);
+        m_table->editItem(m_table->item(row, 1));
+    });
+    remove->setEnabled(m_table->currentRow() >= 0);
+    connect(m_table, &QTableWidget::currentCellChanged, this,
+        [remove](int row) { remove->setEnabled(row >= 0); });
+    connect(remove, &QPushButton::clicked, this, [this] { m_table->removeRow(m_table->currentRow()); });
+
+    if (song.isOverlay) {
+        auto *hint = new QLabel(inherited
+            ? tr("Inherited from the base song. Editing replaces this part’s runs in the translation.")
+            : tr("Remove all runs to hide them in this translation, or inherit the base song’s runs."), this);
+        hint->setWordWrap(true);
+        layout->addWidget(hint);
+        auto *reset = new QPushButton(tr("Inherit from base"), this);
+        reset->setObjectName(QStringLiteral("inheritSmallNotes"));
+        reset->setEnabled(!inherited);
+        actions->addWidget(reset);
+        connect(reset, &QPushButton::clicked, this, &QDialog::accept);
+    }
+    m_error = new QLabel(this);
+    m_error->setTextFormat(Qt::PlainText);
+    m_error->setWordWrap(true);
+    m_error->setStyleSheet(QStringLiteral("color: #c62828"));
+    layout->addWidget(m_error);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, this, &SmallNotesDialog::apply);
+}
+
+void SmallNotesDialog::apply()
+{
+    SmallNotes runs;
+    for (int row = 0; row < m_table->rowCount(); ++row) {
+        const QString key = m_table->item(row, 0)->text();
+        if (runs.contains(key)) {
+            m_error->setText(tr("Two runs start at %1. Choose a different position.").arg(key));
+            m_table->setCurrentCell(row, 0);
+            return;
+        }
+        runs.insert(key, m_table->item(row, 1)->text());
+    }
+    Part &part = *m_song.part(m_partName);
+    part.smallNotes.set(runs);
+    for (const auto &run : smallNoteRuns(m_song, part)) {
+        if (!run.error.isEmpty()) {
+            m_error->setText(tr("Run “%1” — %2").arg(run.key, run.error));
+            return;
+        }
+    }
+    m_runs = runs;
+    accept();
 }
 
 // ----------------------------------------------------- TimeSigChangesDialog ---

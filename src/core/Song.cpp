@@ -55,6 +55,7 @@ const QStringList &canonicalPartOrder()
         QStringLiteral("suppress_verses"),
         QStringLiteral("suppress_verses_when"),
         QStringLiteral("notes"),
+        QStringLiteral("small_notes"),
     };
     return order;
 }
@@ -703,7 +704,7 @@ bool SongDocument::isDirty() const
     for (const Part &item : parts) {
         if (item.isNew)
             return true;
-        if (anyDirty(item.choralType, item.clef, item.staffNumber, item.notes,
+        if (anyDirty(item.choralType, item.clef, item.staffNumber, item.notes, item.smallNotes,
                 item.suppressVerses, item.suppressVersesWhen, item.spliceLyricsInto))
             return true;
         if (item.stream.anyDirty())
@@ -727,7 +728,7 @@ void SongDocument::markClean()
     for (auto it = lyrics.begin(); it != lyrics.end(); ++it)
         it->dirty = false;
     for (Part &item : parts) {
-        clean(item.choralType, item.clef, item.staffNumber, item.notes, item.suppressVerses,
+        clean(item.choralType, item.clef, item.staffNumber, item.notes, item.smallNotes, item.suppressVerses,
             item.suppressVersesWhen, item.spliceLyricsInto);
         item.isNew = false;
         for (auto it = item.lyrics.begin(); it != item.lyrics.end(); ++it)
@@ -996,6 +997,22 @@ std::expected<SongDocument, LoadError> loadBytes(const QString &path, QByteArray
         bindString(part.clef, table->find(QStringLiteral("clef")));
         bindInt(part.staffNumber, table->find(QStringLiteral("staff_number")));
         bindString(part.notes, table->find(QStringLiteral("notes")));
+        if (const auto *pair = table->find(QStringLiteral("small_notes"))) {
+            const auto &value = pair->value;
+            SmallNotes runs;
+            if (value.kind == toml::ValueKind::InlineTable) {
+                for (qsizetype i = 0; i < value.items.size(); ++i) {
+                    if (value.items.at(i).kind != toml::ValueKind::String)
+                        break;
+                    runs.insert(value.itemKeys.at(i), value.items.at(i).string);
+                }
+            }
+            if (value.kind != toml::ValueKind::InlineTable || runs.size() != value.items.size())
+                return std::unexpected(LoadError { path, {},
+                    QStringLiteral("parts.%1.small_notes must be an inline table of unique "
+                                   "measure:tick keys and note strings").arg(part.name) });
+            part.smallNotes.bind(runs, value.span);
+        }
         bindIntList(part.suppressVerses, table->find(QStringLiteral("suppress_verses")));
         bindStringList(
             part.suppressVersesWhen, table->find(QStringLiteral("suppress_verses_when")));
@@ -1076,6 +1093,16 @@ void splicePartField(toml::Edit &edit, const SongDocument &doc, const Part &part
     }
 }
 
+QByteArray emitSmallNotes(const SmallNotes &runs)
+{
+    if (runs.isEmpty())
+        return "{}";
+    QByteArrayList entries;
+    for (auto it = runs.cbegin(); it != runs.cend(); ++it)
+        entries.append(toml::emitBasicString(it.key()) + " = " + toml::emitBasicString(it.value()));
+    return "{ " + entries.join(", ") + " }";
+}
+
 QByteArray emitPartTable(const Part &part)
 {
     QByteArray out = "[parts." + toml::emitKeySegment(part.name) + "]\n";
@@ -1094,6 +1121,8 @@ QByteArray emitPartTable(const Part &part)
             + "\n";
     if (part.notes.present() || !part.stream.measures().isEmpty())
         out += "notes = " + toml::emitMultilineString(part.stream.toSource()) + "\n";
+    if (part.smallNotes.present())
+        out += "small_notes = " + emitSmallNotes(*part.smallNotes) + "\n";
     return out;
 }
 
@@ -1267,6 +1296,11 @@ QByteArray serialize(const SongDocument &doc)
             else if (table)
                 splicePartField(edit, doc, part, QStringLiteral("notes"), true, true, {}, emitted);
         }
+
+        if (part.smallNotes.dirty())
+            splicePartField(edit, doc, part, QStringLiteral("small_notes"),
+                part.smallNotes.present(), true, part.smallNotes.span(),
+                part.smallNotes.present() ? emitSmallNotes(*part.smallNotes) : QByteArray());
 
         for (const QString &key : SongDocument::orderedLyricKeys(part.lyrics.keys())) {
             const auto it = part.lyrics.constFind(key);
@@ -1650,6 +1684,8 @@ SongDocument mergeOverlay(const SongDocument &base, const SongDocument &overlay)
             result.suppressVerses.bind(*basePart.suppressVerses, {});
         if (!result.suppressVersesWhen.present() && basePart.suppressVersesWhen.present())
             result.suppressVersesWhen.bind(*basePart.suppressVersesWhen, {});
+        if (!result.smallNotes.present() && basePart.smallNotes.present())
+            result.smallNotes.bind(*basePart.smallNotes, {});
         // A blank or absent `notes` inherits the base notation.
         if (!result.notes.present() || result.notes->trimmed().isEmpty()) {
             result.notes = basePart.notes;
